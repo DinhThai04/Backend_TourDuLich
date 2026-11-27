@@ -61,6 +61,7 @@ class DepartureCapacityTest {
     @Autowired TourDepartureService service;
     @MockBean PricingClient pricing;
     @MockBean com.example.tour_service.operations.MeetingPointService meetingPoints;
+    @MockBean com.example.tour_service.operations.AdminAuditEvents adminAudit;
 
     final LocalDateTime start = LocalDateTime.of(2090, 1, 20, 7, 0);
     int id, tourId;

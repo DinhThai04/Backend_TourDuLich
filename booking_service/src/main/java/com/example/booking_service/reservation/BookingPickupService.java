@@ -72,18 +72,22 @@ public class BookingPickupService {
 
     public Choices options(int bookingId) {
         var booking = ownedBooking(bookingId);
+        boolean paid = manifests.paidBookings(booking.departure()).contains(bookingId);
         var departure = departure(booking.departure());
-        return choices(booking, departure, false);
+        return choices(booking, departure, false, paid);
     }
 
     public Choices select(int bookingId, String confirmationKey) {
-        return save(ownedBooking(bookingId), confirmationKey, null);
+        var booking = ownedBooking(bookingId);
+        if (!manifests.paidBookings(booking.departure()).contains(bookingId))
+            throw closed("Chỉ chọn điểm đón cho đơn đã thanh toán.");
+        return save(booking, confirmationKey, null);
     }
 
     public Choices adminOptions(int bookingId) {
         requireAdmin();
         var booking = paidBooking(bookingId);
-        return choices(booking, departure(booking.departure()), true);
+        return choices(booking, departure(booking.departure()), true, true);
     }
 
     public Choices assign(int bookingId, String confirmationKey, String reason) {
@@ -105,8 +109,9 @@ public class BookingPickupService {
         var departure = departure(booking.departure());
         var point = departure.options().stream().filter(option -> option.confirmationKey().equals(confirmationKey))
                 .findFirst().orElseThrow(() -> closed("Danh sách điểm đón đã thay đổi. Vui lòng tải lại."));
-        if (!choices(booking, departure, admin).editable()) throw closed("Đã hết thời gian chọn điểm đón.");
+        if (!choices(booking, departure, admin, true).editable()) throw closed("Đã hết thời gian chọn điểm đón.");
         String email = emailFor(booking.account());
+        var actor = admin ? audit.resolveActor(access.accountId()) : null;
         return transaction.execute(tx -> {
             if (admin) {
                 jdbc.update("""
@@ -117,13 +122,12 @@ public class BookingPickupService {
                         Integer.class, booking.departure());
             }
             var current = booking(booking.id(), true);
-            var latest = departure(current.departure());
-            var before = selection(jdbc, current.id(), current.departure(), latest.options());
-            if (!current.equals(booking) || !editable(current, latest, admin)
-                    || admin && !canActuallyMeet(latest, point, LocalDateTime.now(clock))
-                    || latest.options().stream().noneMatch(option -> point.confirmationKey().equals(option.confirmationKey())))
+            var before = selection(jdbc, current.id(), current.departure(), departure.options());
+            if (!current.equals(booking) || !editable(current, departure, admin, true)
+                    || admin && !canActuallyMeet(departure, point, LocalDateTime.now(clock))
+                    || departure.options().stream().noneMatch(option -> point.confirmationKey().equals(option.confirmationKey())))
                 throw closed("Đơn hoặc lịch khởi hành vừa thay đổi. Vui lòng tải lại.");
-            if (point.confirmationKey().equals(before.key())) return choices(current, latest, admin);
+            if (point.confirmationKey().equals(before.key())) return choices(current, departure, admin, true);
             var now = LocalDateTime.now(clock);
             jdbc.update("""
                     INSERT INTO booking_pickup_snapshot
@@ -134,13 +138,13 @@ public class BookingPickupService {
                         confirmed_at=VALUES(confirmed_at),meeting_point_id=VALUES(meeting_point_id)
                     """, current.id(), current.departure(), point.address(), point.landmark(),
                     time(point.arrivalTime()), point.directionsUrl(), now, point.confirmationKey());
-            if (admin) audit.record(access.accountId(), "PICKUP_ASSIGNED_BY_ADMIN", "BOOKING", current.id(),
+            if (admin) audit.record(actor, "PICKUP_ASSIGNED_BY_ADMIN", "BOOKING", current.id(),
                     "Đơn #" + current.id(), "Chọn điểm đón thay khách", reason,
                     before.key() == null ? Map.of("pickupStatus", before.status()) : Map.of("meetingPointId", before.key()),
                     Map.of("meetingPointId", point.confirmationKey(), "address", point.address()));
-            if (email != null) enqueue(current, latest, point, email,
+            if (email != null) enqueue(current, departure, point, email,
                     "booking:" + current.id() + ":pickup-selection:" + digest(point.confirmationKey() + ":" + now));
-            return choices(current, latest, admin);
+            return choices(current, departure, admin, true);
         });
     }
 
@@ -150,10 +154,12 @@ public class BookingPickupService {
         var departure = departure(departureId);
         if (!departure.open() || !departure.date().isAfter(LocalDateTime.now(clock)) || departure.options().isEmpty())
             throw closed("Cần chuyến chưa khởi hành và có ít nhất một điểm đón.");
+        var paid = manifests.paidBookings(departureId);
         var orders = jdbc.query("""
                 SELECT id,account_id,tour_departure_id,status FROM booking
                 WHERE tour_departure_id=? AND status='CONFIRMED' ORDER BY id
-                """, (rs, i) -> new Booking(rs.getInt(1), rs.getInt(2), rs.getInt(3), rs.getString(4)), departureId);
+                """, (rs, i) -> new Booking(rs.getInt(1), rs.getInt(2), rs.getInt(3), rs.getString(4)), departureId)
+                .stream().filter(order -> paid.contains(order.id())).toList();
         var ids = orders.stream().map(order -> (long) order.account()).distinct().toList();
         var emails = new HashMap<Integer, String>();
         for (int start = 0; start < ids.size(); start += 100) {
@@ -177,15 +183,15 @@ public class BookingPickupService {
         return new Announcement(queued, existing, missing);
     }
 
-    private Choices choices(Booking booking, Departure departure, boolean admin) {
+    private Choices choices(Booking booking, Departure departure, boolean admin, boolean paid) {
         var selected = selection(jdbc, booking.id(), booking.departure(), departure.options());
         return new Choices(departure.options(), selected.key(), departure.chooseUntil(),
-                editable(booking, departure, admin), selected.status());
+                editable(booking, departure, admin, paid), selected.status());
     }
 
-    private boolean editable(Booking booking, Departure departure, boolean admin) {
+    private boolean editable(Booking booking, Departure departure, boolean admin, boolean paid) {
         var now = LocalDateTime.now(clock);
-        if (!"CONFIRMED".equals(booking.status()) || !departure.open() || departure.options().isEmpty()) return false;
+        if (!paid || !"CONFIRMED".equals(booking.status()) || !departure.open() || departure.options().isEmpty()) return false;
         if (!admin) return now.isBefore(departure.chooseUntil());
         var started = jdbc.queryForObject("""
                 SELECT COUNT(*) FROM departure_manifest

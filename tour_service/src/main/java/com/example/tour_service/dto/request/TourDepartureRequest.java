@@ -20,4 +20,5 @@ public class TourDepartureRequest {
     Long expectedVersion;
     boolean confirmCapacity;
     int tourId;
+    String vehicleId;
 }

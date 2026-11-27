@@ -52,6 +52,65 @@ class DepartureReadinessTest {
         assertEquals(0, db.count("departure_attendance"));
     }
 
+    @Test void scansReplacementOnlyDeparturesAndUsesEmbeddedMeetingPointsWithoutNPlusOneCalls() throws Exception {
+        var db = new LifecycleTestDatabase();
+        var time = LocalDateTime.of(2026, 11, 27, 8, 0);
+        var clock = new LifecycleTestDatabase.MutableClock(time.minusHours(2));
+        var access = mock(BookingAccess.class);
+        when(access.admin()).thenReturn(true);
+        var tours = mock(TourInternalClient.class);
+        var manifests = mock(DepartureManifestService.class);
+        var readiness = new DepartureReadiness(db.jdbc, access, tours, manifests, clock);
+
+        String revision = "b".repeat(64);
+        var embeddedPoints = List.of(Map.of(
+                "confirmationKey", revision, "address", "Điểm thay thế", "arrivalTime", "07:00", "revisionKey", "new"));
+        when(tours.reportDepartures()).thenReturn(List.of(Map.of(
+                "id", 1, "tourId", 1, "code", "SGU-R-1", "title", "Tour thay thế",
+                "operationalStatus", "REPLACEMENT_ONLY", "vehicleCapacity", 0,
+                "departure", time.toString(), "meeting_points", embeddedPoints)));
+        db.jdbc.update("INSERT INTO booking(id,account_id,tour_departure_id,status) VALUES(10,7,1,'CONFIRMED')");
+        db.jdbc.update("INSERT INTO customer(booking_id,booking_type) VALUES(10,'ADULT')");
+        db.jdbc.update("""
+                INSERT INTO booking_pickup_snapshot(booking_id,departure_id,address,arrival_time,meeting_point_id)
+                VALUES(10,1,'Điểm cũ','07:30:00',?)
+                """, "a".repeat(64));
+        when(manifests.paidBookings(1)).thenReturn(Set.of(10));
+
+        var issues = readiness.alerts(0, 20, null, null).items().stream()
+                .map(DepartureReadiness.Alert::issue).collect(java.util.stream.Collectors.toSet());
+        assertTrue(issues.containsAll(Set.of(MISSING_GUIDE, MISSING_VEHICLE, NEEDS_RECONFIRMATION)));
+        verify(tours, never()).getDeparture(anyInt());
+    }
+
+    @Test void handlesNullVehicleCapacityGracefullyWithoutNpe() throws Exception {
+        var db = new LifecycleTestDatabase();
+        var time = LocalDateTime.of(2026, 11, 27, 8, 0);
+        var clock = new LifecycleTestDatabase.MutableClock(time.minusHours(2));
+        var access = mock(BookingAccess.class);
+        when(access.admin()).thenReturn(true);
+        var tours = mock(TourInternalClient.class);
+        var manifests = mock(DepartureManifestService.class);
+        var readiness = new DepartureReadiness(db.jdbc, access, tours, manifests, clock);
+
+        var rowWithNullCapacity = new java.util.HashMap<String, Object>();
+        rowWithNullCapacity.put("id", 1);
+        rowWithNullCapacity.put("tourId", 1);
+        rowWithNullCapacity.put("code", "SGU-NULL-CAP");
+        rowWithNullCapacity.put("title", "Tour SGU");
+        rowWithNullCapacity.put("operationalStatus", "OPEN");
+        rowWithNullCapacity.put("vehicleCapacity", null);
+        rowWithNullCapacity.put("departure", time.toString());
+        rowWithNullCapacity.put("meeting_points", List.of());
+
+        when(tours.reportDepartures()).thenReturn(List.of(rowWithNullCapacity));
+
+        var issues = readiness.alerts(0, 20, null, null).items().stream()
+                .map(DepartureReadiness.Alert::issue).collect(java.util.stream.Collectors.toSet());
+        assertTrue(issues.containsAll(Set.of(MISSING_GUIDE, MISSING_VEHICLE)));
+        verify(tours, never()).getDeparture(anyInt());
+    }
+
     private static Map<String, Object> row(int id, LocalDateTime start, int capacity) {
         return Map.of("id", id, "tourId", 1, "code", "SGU-" + id, "title", "Tour SGU",
                 "operationalStatus", "OPEN", "vehicleCapacity", capacity, "departure", start.toString());

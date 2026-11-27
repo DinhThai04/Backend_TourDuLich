@@ -68,7 +68,8 @@ public class DepartureReadiness {
         });
         var alerts = new ArrayList<Alert>();
         for (var row : departures) {
-            if (!"OPEN".equals(row.get("operationalStatus"))) continue;
+            Object opStatus = row.get("operationalStatus");
+            if (!"OPEN".equals(opStatus) && !"REPLACEMENT_ONLY".equals(opStatus)) continue;
             var departure = BookingMailEvents.date(row.get("departure"));
             int id = ((Number) row.get("id")).intValue();
             if (departure == null || closed.contains(id) || departure.isAfter(now.plusDays(7))
@@ -82,7 +83,7 @@ public class DepartureReadiness {
             if (bookingId == null && !alreadyDeparted) {
                 if (overdue) alerts.add(alert(row, departure, Issue.OVERDUE_UNCONFIRMED, null, null, null));
                 if (!guides.contains(id)) alerts.add(alert(row, departure, Issue.MISSING_GUIDE, null, null, null));
-                int capacity = ((Number) row.getOrDefault("vehicleCapacity", 0)).intValue();
+                int capacity = row.get("vehicleCapacity") instanceof Number cap ? cap.intValue() : 0;
                 if (capacity <= 0) alerts.add(alert(row, departure, Issue.MISSING_VEHICLE, null, null, null));
                 else if (!paid.isEmpty()) {
                     int people = jdbc.query("""
@@ -93,7 +94,9 @@ public class DepartureReadiness {
                 }
             }
             if (!paid.isEmpty()) {
-                var options = BookingPickupService.parseOptions(tours.getDeparture(id));
+                var options = row.containsKey("meeting_points")
+                        ? BookingPickupService.parseOptions(row)
+                        : BookingPickupService.parseOptions(tours.getDeparture(id));
                 for (int paidId : candidates) {
                     if (!paid.contains(paidId) || bookingId != null && bookingId != paidId) continue;
                     var selection = BookingPickupService.selection(jdbc, paidId, id, options);

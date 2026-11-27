@@ -28,6 +28,7 @@ class DepartureManifestServiceTest {
     private DepartureManifestService service;
     private InvoiceInternalClient invoices;
     private com.example.booking_service.operations.AdminAuditEvents audit;
+    private com.example.booking_service.operations.AdminAuditEvents.Actor auditActor;
 
     @BeforeEach void setup() throws Exception {
         db = new LifecycleTestDatabase();
@@ -40,7 +41,10 @@ class DepartureManifestServiceTest {
         accounts = mock(AuthInternalClient.class);
         invoices = mock(InvoiceInternalClient.class);
         audit = mock(com.example.booking_service.operations.AdminAuditEvents.class);
-        service = new DepartureManifestService(db.jdbc, access, tours, clock, accounts, audit, invoices);
+        auditActor = new com.example.booking_service.operations.AdminAuditEvents.Actor(7, "ADMIN", "admin", "SUPER_ADMIN");
+        when(audit.resolveActor(7)).thenReturn(auditActor);
+        when(audit.resolveActor(8)).thenReturn(new com.example.booking_service.operations.AdminAuditEvents.Actor(8, "TOUR_GUIDE", "guide", "TOUR_GUIDE"));
+        service = new DepartureManifestService(db.jdbc, access, tours, clock, accounts, audit, invoices, db.manager);
         db.jdbc.update("INSERT INTO booking(id,account_id,tour_departure_id,status,created_at) VALUES(1,7,1,'CONFIRMED',?)", departure.minusDays(1));
         db.jdbc.update("""
                 INSERT INTO booking_reservation(booking_id,departure_id,departure_at,seats,status,expires_at,created_at,updated_at)
@@ -118,8 +122,43 @@ class DepartureManifestServiceTest {
         assertEquals(departure, confirmed.actualDepartureAt());
         assertEquals(7, confirmed.confirmedBy());
         assertEquals(departure, confirm().actualDepartureAt());
-        verify(audit).record(eq(7), eq("DEPARTURE_CONFIRMED"), eq("DEPARTURE"), eq(1), anyString(),
-                anyString(), eq("Xe đã rời điểm đón"), anyMap(), anyMap());
+        verify(audit).record(eq(auditActor), eq("DEPARTURE_CONFIRMED"), eq("DEPARTURE"), eq(1), anyString(),
+                anyString(), eq("Xe đã rời điểm đón"), anyMap(), eq(Map.of("status", "IN_PROGRESS", "actualDepartureAt", departure.toString())));
+    }
+
+    @Test void confirmDeparturePastReturnTimeAuditsAwaitingCloseoutAndRejectsUnauthorizedBeforeRemoteCalls() {
+        when(access.admin()).thenReturn(false);
+        when(access.accountId()).thenReturn(99);
+        assertEquals(403, assertThrows(ResponseStatusException.class, () -> service.confirmDeparture(1, departure, "Ghi chú")).getStatusCode().value());
+        verifyNoInteractions(tours, audit);
+
+        when(access.admin()).thenReturn(true);
+        when(access.accountId()).thenReturn(7);
+        clock.set(returns.plusHours(1));
+        var confirmed = service.confirmDeparture(1, departure, "Quên xác nhận lúc xuất phát");
+        assertEquals(AWAITING_CLOSEOUT, confirmed.phase());
+        verify(audit).resolveActor(7);
+        verify(audit).record(eq(auditActor), eq("DEPARTURE_CONFIRMED"), eq("DEPARTURE"), eq(1), anyString(),
+                anyString(), eq("Quên xác nhận lúc xuất phát"), anyMap(),
+                eq(Map.of("status", "AWAITING_CLOSEOUT", "actualDepartureAt", departure.toString())));
+    }
+
+    @Test void replacementOnlyDepartureSupportsFullOperationalLifecycle() {
+        when(tours.getDeparture(1)).thenReturn(Map.of(
+                "departure_date", departure.toString(), "return_date", returns.toString(),
+                "operational_status", "REPLACEMENT_ONLY", "tour_id", 1));
+        assertEquals(SCHEDULED, service.get(1).phase());
+        clock.set(departure.minusMinutes(90));
+        assertEquals(BOARDING, service.get(1).phase());
+        assertEquals(BOARDED, mark(1, BOARDED).passengers().getFirst().status());
+        clock.set(departure);
+        assertEquals(OVERDUE_UNCONFIRMED, service.get(1).phase());
+        assertEquals(IN_PROGRESS, confirm().phase());
+        clock.set(returns.plusHours(1));
+        assertEquals(AWAITING_CLOSEOUT, service.get(1).phase());
+        mark(1, RETURNED);
+        mark(2, NO_SHOW);
+        assertEquals(COMPLETED, complete().phase());
     }
 
     @Test void rejectsNonAdminBeforeLoadingSchedule() {
@@ -192,6 +231,27 @@ class DepartureManifestServiceTest {
         when(access.accountId()).thenReturn(7);
         db.tx.execute(transaction -> service.review(1, true, null));
         assertEquals("COMPLETED_NO_SHOW", db.tx.execute(transaction -> service.complete(1, "Đã duyệt")).outcome());
+    }
+
+    @Test void completeWithNullNoteSucceedsWhenTripReportIsApproved() {
+        when(accounts.getUserStatus(8L)).thenReturn(Map.of("status", "ACTIVE", "tourGuide", true));
+        service.assign(1, 8);
+        clock.set(departure);
+        confirm();
+        clock.set(returns.plusHours(1));
+        mark(1, NO_SHOW);
+        mark(2, NO_SHOW);
+        when(access.admin()).thenReturn(false);
+        when(access.accountId()).thenReturn(8);
+        service.saveReport(1, true, "Toàn bộ khách vắng", null, "Không có khách bàn giao");
+        when(access.admin()).thenReturn(true);
+        when(access.accountId()).thenReturn(7);
+        service.review(1, true, null);
+
+        var completed = service.complete(1, null, false);
+        assertEquals(COMPLETED, completed.phase());
+        assertEquals("COMPLETED_NO_SHOW", completed.outcome());
+        assertNull(completed.closeoutNote());
     }
 
     @Test void overlappingAssignmentRequiresExplicitOverrideAndReason() {

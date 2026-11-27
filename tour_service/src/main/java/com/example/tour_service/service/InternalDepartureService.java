@@ -35,6 +35,7 @@ public class InternalDepartureService {
 
     @Transactional(readOnly = true)
     public List<Map<String, Object>> reportDepartures() {
+        var meetingPointsByDeparture = DepartureMeetingPoint.allOptionsByDeparture(jdbc);
         return jdbc.query("""
                 SELECT d.id, d.tour_id, d.departure_date, d.return_date, d.tour_code, d.operational_status,
                        d.operating_vehicle_id, v.capacity AS vehicle_capacity, t.tour_title, l.city
@@ -42,14 +43,22 @@ public class InternalDepartureService {
                 LEFT JOIN location l ON l.id=t.destination_id
                 LEFT JOIN vehicles v ON v.id=d.operating_vehicle_id
                 """, (rs, index) -> {
+            int id = rs.getInt("id");
             var region = adviceLocations.region(rs.getString("city"));
-            return Map.of("id", rs.getInt("id"), "tourId", rs.getInt("tour_id"),
-                    "title", rs.getString("tour_title"), "region", region == null ? "UNKNOWN" : region.name(),
-                    "departure", rs.getTimestamp("departure_date").toLocalDateTime().toString(),
-                    "returns", rs.getTimestamp("return_date").toLocalDateTime().toString(),
-                    "code", rs.getString("tour_code"), "operationalStatus", rs.getString("operational_status"),
-                    "vehicleId", java.util.Objects.toString(rs.getString("operating_vehicle_id"), ""),
-                    "vehicleCapacity", rs.getInt("vehicle_capacity"));
+            var row = new java.util.LinkedHashMap<String, Object>();
+            row.put("id", id);
+            row.put("tourId", rs.getInt("tour_id"));
+            row.put("title", rs.getString("tour_title"));
+            row.put("region", region == null ? "UNKNOWN" : region.name());
+            row.put("departure", rs.getTimestamp("departure_date").toLocalDateTime().toString());
+            row.put("returns", rs.getTimestamp("return_date").toLocalDateTime().toString());
+            row.put("code", rs.getString("tour_code"));
+            row.put("operationalStatus", rs.getString("operational_status"));
+            row.put("vehicleId", java.util.Objects.toString(rs.getString("operating_vehicle_id"), ""));
+            row.put("vehicleCapacity", rs.getInt("vehicle_capacity"));
+            row.put("meeting_points", meetingPointsByDeparture.getOrDefault(id, List.of()).stream()
+                    .map(this::pickupPayload).toList());
+            return row;
         });
     }
 
@@ -364,6 +373,7 @@ public class InternalDepartureService {
                 .returnDate(returnDate)
                 .availableSeats((short) capacity)
                 .capacity(capacity)
+                .operatingVehicleId(tour.getVehicle() != null ? tour.getVehicle().getId() : null)
                 .operationalStatus("REPLACEMENT_ONLY")
                 .build());
         return ResponseEntity.ok(Map.of(

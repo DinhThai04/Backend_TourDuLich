@@ -258,6 +258,7 @@ public class TourService {
     }
 
     public void deleteTour(int id) {
+        var actor = adminAudit == null ? null : adminAudit.currentActor();
         transactions.executeWithoutResult(status -> {
             Tour tour = tourRepository.lockForItinerary(id)
                     .orElseThrow(() -> new AppException(ErrorCode.TOUR_NOT_FOUND));
@@ -277,7 +278,6 @@ public class TourService {
                     ) VALUES (?, 'tour.gallery.detach.requested.v1', 'TOUR', ?, 1, ?, 'PENDING', 0, NOW(6), NOW(6))
                     """, eventId, String.valueOf(id), payload);
             if (adminAudit != null) {
-                var actor = adminAudit.currentActor();
                 adminAudit.record(actor, "TOUR_DELETED", "CONTENT", "TOUR", id, tour.getTourTitle(), "Xóa tour",
                         null, java.util.Map.of("title", tour.getTourTitle()), java.util.Map.of("deleted", true));
                 for (var departure : tour.getTourDepartures() == null ? java.util.List.<com.example.tour_service.entity.TourDeparture>of() : tour.getTourDepartures()) {

@@ -5,11 +5,14 @@ import com.example.booking_service.repository.httpclient.AuthInternalClient;
 import com.example.booking_service.operations.AdminAuditEvents;
 import com.example.booking_service.repository.httpclient.InvoiceInternalClient;
 import feign.FeignException;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Clock;
@@ -42,9 +45,13 @@ public class DepartureManifestService {
     private final AuthInternalClient accounts;
     private final AdminAuditEvents auditEvents;
     private final InvoiceInternalClient invoices;
+    private final TransactionTemplate tx;
+    private final TransactionTemplate readCommittedTx;
 
-    public DepartureManifestService(JdbcTemplate jdbc, BookingAccess access, TourInternalClient tours, Clock clock, AuthInternalClient accounts,
-                                    AdminAuditEvents auditEvents, InvoiceInternalClient invoices) {
+    @Autowired
+    public DepartureManifestService(JdbcTemplate jdbc, BookingAccess access, TourInternalClient tours, Clock clock,
+                                    AuthInternalClient accounts, AdminAuditEvents auditEvents,
+                                    InvoiceInternalClient invoices, PlatformTransactionManager manager) {
         this.jdbc = jdbc;
         this.access = access;
         this.tours = tours;
@@ -52,119 +59,133 @@ public class DepartureManifestService {
         this.accounts = accounts;
         this.auditEvents = auditEvents;
         this.invoices = invoices;
+        this.tx = new TransactionTemplate(manager);
+        this.readCommittedTx = new TransactionTemplate(manager);
+        this.readCommittedTx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
 
-    @Transactional(readOnly = true)
     public Manifest get(int departureId) {
         requireOperator(departureId);
         var schedule = schedule(departureId);
         return manifest(departureId, schedule, closeout(departureId, false));
     }
 
-    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Manifest confirmDeparture(int id, LocalDateTime actual, String reason) {
-        requireOperator(id);
-        var state = lock(id);
         int actor = requireOperator(id);
         var schedule = schedule(id);
-        if (state.actualDepartureAt() != null) return manifest(id, schedule, state);
-        var now = LocalDateTime.now(clock).withNano(0);
-        if (!"OPEN".equals(schedule.status()) || state.at() != null || now.isBefore(schedule.departure()))
-            throw conflict("Chỉ xác nhận xuất phát cho chuyến đang mở đã đến giờ khởi hành.");
-        boolean late = actual != null || !now.isBefore(schedule.departure().plusMinutes(15))
-                || !now.isBefore(schedule.returns());
-        String explanation = reason == null ? null : reason.strip();
-        if (late && (actual == null || explanation == null || explanation.isBlank()))
-            throw conflict("Nhập giờ xuất phát thực tế và lý do xác nhận muộn.");
-        var recorded = actual == null ? now : actual.withNano(0);
-        if (recorded.isBefore(schedule.departure().minusMinutes(90)) || recorded.isAfter(now)
-                || !recorded.isBefore(schedule.returns()))
-            throw conflict("Giờ xuất phát thực tế phải từ lúc mở điểm danh đến trước giờ về và không ở tương lai.");
-        jdbc.update("UPDATE departure_manifest SET actual_departure_at=?,confirmed_by=? WHERE departure_id=?",
-                recorded, actor, id);
-        auditEvents.record(actor, "DEPARTURE_CONFIRMED", "DEPARTURE", id, departureLabel(id, schedule),
-                "Xác nhận xuất phát", explanation, Map.of("status", "OVERDUE_UNCONFIRMED"),
-                Map.of("status", "IN_PROGRESS", "actualDepartureAt", recorded.toString()));
-        return manifest(id, schedule, closeout(id, false));
+        var actorProfile = auditEvents.resolveActor(actor);
+        return readCommittedTx.execute(txStatus -> {
+            var state = lock(id);
+            if (!access.admin() && !Integer.valueOf(actor).equals(guide(id))) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn chưa được phân công vận hành chuyến này.");
+            }
+            if (state.actualDepartureAt() != null) return manifest(id, schedule, state);
+            var now = LocalDateTime.now(clock).withNano(0);
+            if ((!"OPEN".equals(schedule.status()) && !"REPLACEMENT_ONLY".equals(schedule.status()))
+                    || state.at() != null || now.isBefore(schedule.departure()))
+                throw conflict("Chỉ xác nhận xuất phát cho chuyến đang mở đã đến giờ khởi hành.");
+            boolean late = actual != null || !now.isBefore(schedule.departure().plusMinutes(15))
+                    || !now.isBefore(schedule.returns());
+            String explanation = reason == null ? null : reason.strip();
+            if (late && (actual == null || explanation == null || explanation.isBlank()))
+                throw conflict("Nhập giờ xuất phát thực tế và lý do xác nhận muộn.");
+            var recorded = actual == null ? now : actual.withNano(0);
+            if (recorded.isBefore(schedule.departure().minusMinutes(90)) || recorded.isAfter(now)
+                    || !recorded.isBefore(schedule.returns()))
+                throw conflict("Giờ xuất phát thực tế phải từ lúc mở điểm danh đến trước giờ về và không ở tương lai.");
+            jdbc.update("UPDATE departure_manifest SET actual_departure_at=?,confirmed_by=? WHERE departure_id=?",
+                    recorded, actor, id);
+            String afterStatus = now.isBefore(schedule.returns())
+                    ? Phase.IN_PROGRESS.name()
+                    : Phase.AWAITING_CLOSEOUT.name();
+            auditEvents.record(actorProfile, "DEPARTURE_CONFIRMED", "DEPARTURE", id, departureLabel(id, schedule),
+                    "Xác nhận xuất phát", explanation, Map.of("status", "OVERDUE_UNCONFIRMED"),
+                    Map.of("status", afterStatus, "actualDepartureAt", recorded.toString()));
+            return manifest(id, schedule, closeout(id, false));
+        });
     }
 
-    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Manifest mark(int departureId, int customerId, Attendance status) {
         return mark(departureId, customerId, status, null);
     }
 
-    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Manifest mark(int departureId, int customerId, Attendance status, String note) {
         int actor = requireOperator(departureId);
         var schedule = schedule(departureId);
-        var closeout = lock(departureId);
-        requireOperator(departureId);
-        var current = manifest(departureId, schedule, closeout);
-        if (current.phase() == Phase.COMPLETED || current.phase() == Phase.CANCELLED
-                || current.phase() == Phase.INCIDENT || current.phase() == Phase.OVERDUE_UNCONFIRMED
-                || current.phase() == Phase.SCHEDULED) {
-            throw conflict("Chuyến chưa mở điểm danh hoặc đã khóa vận hành.");
-        }
-        var passenger = current.passengers().stream().filter(p -> p.customerId() == customerId)
-                .findFirst().orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
-                        "Hành khách không thuộc đơn đã thanh toán của chuyến."));
-        if (status == null) throw conflict("Chọn trạng thái điểm danh.");
-        String detail = note == null ? null : note.strip();
-        boolean exceptional = status == Attendance.SEPARATED || status == Attendance.UNVERIFIED_RETURN;
-        if (exceptional && (detail == null || detail.isBlank())) throw conflict("Cần ghi lý do và cách xử lý ngoại lệ.");
-        if (status == passenger.status() && java.util.Objects.equals(detail, passenger.note())) return current;
-        var report = reportRow(departureId);
-        if (report != null && List.of("SUBMITTED", "APPROVED").contains(report.status()))
-            throw conflict("Báo cáo đang chờ duyệt hoặc đã duyệt. Cần yêu cầu bổ sung trước khi sửa điểm danh.");
-        boolean afterDeparture = current.phase() != Phase.BOARDING;
-        boolean valid = switch (status) {
-            case BOARDED -> passenger.status() == Attendance.EXPECTED || access.admin();
-            case NO_SHOW -> afterDeparture && (passenger.status() == Attendance.EXPECTED || access.admin());
-            case RETURNED, SEPARATED, UNVERIFIED_RETURN -> afterDeparture && (passenger.status() == Attendance.BOARDED
-                    || access.admin() && List.of(Attendance.RETURNED, Attendance.SEPARATED,
-                            Attendance.UNVERIFIED_RETURN).contains(passenger.status()));
-            default -> false;
-        };
-        if (!valid) throw conflict("Không thể cập nhật hành khách sang trạng thái đã chọn.");
-        jdbc.update("""
-                INSERT INTO departure_attendance(departure_id,customer_id,status,updated_at,updated_by,note)
-                VALUES (?,?,?,?,?,?)
-                ON DUPLICATE KEY UPDATE status=VALUES(status),updated_at=VALUES(updated_at),updated_by=VALUES(updated_by),note=VALUES(note)
-                """, departureId, customerId, status.name(), LocalDateTime.now(clock), actor, detail);
-        audit(departureId, actor, "ATTENDANCE", "#" + customerId + " " + passenger.status() + " → " + status
-                + (detail == null ? "" : " · " + detail));
-        return manifest(departureId, schedule, closeout);
+        return readCommittedTx.execute(txStatus -> {
+            var closeout = lock(departureId);
+            if (!access.admin() && !Integer.valueOf(actor).equals(guide(departureId))) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn chưa được phân công vận hành chuyến này.");
+            }
+            var current = manifest(departureId, schedule, closeout);
+            if (current.phase() == Phase.COMPLETED || current.phase() == Phase.CANCELLED
+                    || current.phase() == Phase.INCIDENT || current.phase() == Phase.OVERDUE_UNCONFIRMED
+                    || current.phase() == Phase.SCHEDULED) {
+                throw conflict("Chuyến chưa mở điểm danh hoặc đã khóa vận hành.");
+            }
+            var passenger = current.passengers().stream().filter(p -> p.customerId() == customerId)
+                    .findFirst().orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
+                            "Hành khách không thuộc đơn đã thanh toán của chuyến."));
+            if (status == null) throw conflict("Chọn trạng thái điểm danh.");
+            String detail = note == null ? null : note.strip();
+            boolean exceptional = status == Attendance.SEPARATED || status == Attendance.UNVERIFIED_RETURN;
+            if (exceptional && (detail == null || detail.isBlank())) throw conflict("Cần ghi lý do và cách xử lý ngoại lệ.");
+            if (status == passenger.status() && java.util.Objects.equals(detail, passenger.note())) return current;
+            var report = reportRow(departureId);
+            if (report != null && List.of("SUBMITTED", "APPROVED").contains(report.status()))
+                throw conflict("Báo cáo đang chờ duyệt hoặc đã duyệt. Cần yêu cầu bổ sung trước khi sửa điểm danh.");
+            boolean afterDeparture = current.phase() != Phase.BOARDING;
+            boolean valid = switch (status) {
+                case BOARDED -> passenger.status() == Attendance.EXPECTED || access.admin();
+                case NO_SHOW -> afterDeparture && (passenger.status() == Attendance.EXPECTED || access.admin());
+                case RETURNED, SEPARATED, UNVERIFIED_RETURN -> afterDeparture && (passenger.status() == Attendance.BOARDED
+                        || access.admin() && List.of(Attendance.RETURNED, Attendance.SEPARATED,
+                                Attendance.UNVERIFIED_RETURN).contains(passenger.status()));
+                default -> false;
+            };
+            if (!valid) throw conflict("Không thể cập nhật hành khách sang trạng thái đã chọn.");
+            jdbc.update("""
+                    INSERT INTO departure_attendance(departure_id,customer_id,status,updated_at,updated_by,note)
+                    VALUES (?,?,?,?,?,?)
+                    ON DUPLICATE KEY UPDATE status=VALUES(status),updated_at=VALUES(updated_at),updated_by=VALUES(updated_by),note=VALUES(note)
+                    """, departureId, customerId, status.name(), LocalDateTime.now(clock), actor, detail);
+            audit(departureId, actor, "ATTENDANCE", "#" + customerId + " " + passenger.status() + " → " + status
+                    + (detail == null ? "" : " · " + detail));
+            return manifest(departureId, schedule, closeout);
+        });
     }
 
-    @Transactional
     public Manifest complete(int departureId, String note) {
         return complete(departureId, note, false);
     }
 
-    @Transactional
     public Manifest complete(int departureId, String note, boolean override) {
         int actor = requireAdmin();
         var schedule = schedule(departureId);
-        var current = manifest(departureId, schedule, lock(departureId));
-        if (current.phase() == Phase.COMPLETED) return current;
-        if (current.phase() != Phase.AWAITING_CLOSEOUT || !terminal(current))
-            throw conflict("Chỉ chốt sau giờ về và khi đã xử lý toàn bộ danh sách hành khách.");
-        var report = reportRow(departureId);
-        if (report == null || !"APPROVED".equals(report.status())) {
-            if (!override || note == null || note.isBlank())
-                throw conflict("Cần báo cáo đã duyệt hoặc ghi rõ lý do chốt ngoại lệ.");
-            audit(departureId, actor, "CLOSE_OVERRIDE", note);
-        }
-        String outcome = current.passengers().isEmpty() ? "COMPLETED_NO_PASSENGERS"
-                : current.passengers().stream().allMatch(p -> p.status() == Attendance.NO_SHOW) ? "COMPLETED_NO_SHOW" : "COMPLETED";
-        var closeout = new Closeout(LocalDateTime.now(clock).withNano(0), actor, note.strip(), outcome,
-                current.actualDepartureAt(), current.confirmedBy());
-        jdbc.update("UPDATE departure_manifest SET completed_at=?,completed_by=?,closeout_note=?,outcome=? WHERE departure_id=?",
-                closeout.at(), actor, closeout.note(), outcome, departureId);
-        auditEvents.record(actor, override ? "DEPARTURE_FORCE_COMPLETED" : "DEPARTURE_COMPLETED",
-                "DEPARTURE", departureId, departureLabel(departureId, schedule), "Chốt hoàn thành chuyến",
-                closeout.note(), Map.of("status", current.phase()), Map.of("status", outcome));
-        return manifest(departureId, schedule, closeout);
+        var actorProfile = auditEvents.resolveActor(actor);
+        return tx.execute(txStatus -> {
+            var current = manifest(departureId, schedule, lock(departureId));
+            if (current.phase() == Phase.COMPLETED) return current;
+            if (current.phase() != Phase.AWAITING_CLOSEOUT || !terminal(current))
+                throw conflict("Chỉ chốt sau giờ về và khi đã xử lý toàn bộ danh sách hành khách.");
+            var report = reportRow(departureId);
+            if (report == null || !"APPROVED".equals(report.status())) {
+                if (!override || note == null || note.isBlank())
+                    throw conflict("Cần báo cáo đã duyệt hoặc ghi rõ lý do chốt ngoại lệ.");
+                audit(departureId, actor, "CLOSE_OVERRIDE", note);
+            }
+            String outcome = current.passengers().isEmpty() ? "COMPLETED_NO_PASSENGERS"
+                    : current.passengers().stream().allMatch(p -> p.status() == Attendance.NO_SHOW) ? "COMPLETED_NO_SHOW" : "COMPLETED";
+            String closeoutNote = note == null ? null : note.strip();
+            var closeout = new Closeout(LocalDateTime.now(clock).withNano(0), actor, closeoutNote, outcome,
+                    current.actualDepartureAt(), current.confirmedBy());
+            jdbc.update("UPDATE departure_manifest SET completed_at=?,completed_by=?,closeout_note=?,outcome=? WHERE departure_id=?",
+                    closeout.at(), actor, closeout.note(), outcome, departureId);
+            auditEvents.record(actorProfile, override ? "DEPARTURE_FORCE_COMPLETED" : "DEPARTURE_COMPLETED",
+                    "DEPARTURE", departureId, departureLabel(departureId, schedule), "Chốt hoàn thành chuyến",
+                    closeout.note(), Map.of("status", current.phase()), Map.of("status", outcome));
+            return manifest(departureId, schedule, closeout);
+        });
     }
 
     @Transactional(readOnly = true)
@@ -175,12 +196,10 @@ public class DepartureManifestService {
                 """, Integer.class, access.accountId());
     }
 
-    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Manifest assign(int departureId, Integer guideId) {
         return assign(departureId, guideId, false, null);
     }
 
-    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Manifest assign(int departureId, Integer guideId, boolean override, String reason) {
         int admin = requireAdmin();
         var schedule = schedule(departureId);
@@ -199,39 +218,55 @@ public class DepartureManifestService {
                 throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Chưa xác minh được tài khoản.");
             }
         }
-        var closeout = lock(departureId);
-        Integer previous = guide(departureId);
-        if (java.util.Objects.equals(previous, guideId)) return manifest(departureId, schedule, closeout);
-        if (closeout.at() != null) throw conflict("Chuyến đã chốt.");
-        Integer overlap = null;
-        if (guideId == null) {
-            jdbc.update("DELETE FROM departure_guide_assignment WHERE departure_id=?", departureId);
-        } else {
-            if (phase(schedule, closeout) == Phase.COMPLETED || phase(schedule, closeout) == Phase.CANCELLED) {
-                throw conflict("Không thể phân công chuyến đã chốt hoặc đã hủy.");
+        var preloadedSchedules = new java.util.HashMap<Integer, Schedule>();
+        if (guideId != null) {
+            var otherIds = jdbc.queryForList("""
+                    SELECT a.departure_id FROM departure_guide_assignment a JOIN departure_manifest m ON m.departure_id=a.departure_id
+                    WHERE a.guide_account_id=? AND a.departure_id<>? AND m.completed_at IS NULL
+                    """, Integer.class, guideId, departureId);
+            for (int otherId : otherIds) {
+                try {
+                    preloadedSchedules.put(otherId, schedule(otherId));
+                } catch (ResponseStatusException error) {
+                    if (!error.getStatusCode().equals(HttpStatus.NOT_FOUND)) throw error;
+                }
             }
-            jdbc.update("INSERT INTO departure_guide_lock(guide_id) VALUES(?) ON DUPLICATE KEY UPDATE guide_id=guide_id", guideId);
-            jdbc.queryForObject("SELECT guide_id FROM departure_guide_lock WHERE guide_id=? FOR UPDATE", Integer.class, guideId);
-            overlap = overlap(departureId, guideId, schedule, new java.util.HashMap<>());
-            if (overlap != null && (!override || reason == null || reason.isBlank()))
-                throw conflict("GUIDE_SCHEDULE_CONFLICT: Trùng lịch #" + overlap);
-            if (overlap != null) audit(departureId, admin, "GUIDE_OVERRIDE", "Lịch #" + overlap + " · " + reason.strip());
-            jdbc.update("""
-                    INSERT INTO departure_guide_assignment(departure_id,guide_account_id,assigned_by,assigned_at)
-                    VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE guide_account_id=VALUES(guide_account_id),
-                    assigned_by=VALUES(assigned_by),assigned_at=VALUES(assigned_at)
-                    """, departureId, guideId, admin, LocalDateTime.now(clock));
         }
-        audit(departureId, admin, "GUIDE_ASSIGNMENT", "Tài khoản " + previous + " → " + guideId);
-        String action = guideId == null ? "GUIDE_UNASSIGNED" : overlap == null ? "GUIDE_ASSIGNED" : "GUIDE_CONFLICT_OVERRIDDEN";
-        auditEvents.record(admin, action, "DEPARTURE", departureId, departureLabel(departureId, schedule),
-                guideId == null ? "Gỡ phân công hướng dẫn viên" : "Phân công hướng dẫn viên",
-                overlap == null ? null : reason.strip(), previous == null ? Map.of() : Map.of("guideAccountId", previous),
-                guideId == null ? Map.of() : Map.of("guideAccountId", guideId));
-        return manifest(departureId, schedule, closeout);
+        var actorProfile = auditEvents.resolveActor(admin);
+        return readCommittedTx.execute(txStatus -> {
+            var closeout = lock(departureId);
+            Integer previous = guide(departureId);
+            if (java.util.Objects.equals(previous, guideId)) return manifest(departureId, schedule, closeout);
+            if (closeout.at() != null) throw conflict("Chuyến đã chốt.");
+            Integer overlap = null;
+            if (guideId == null) {
+                jdbc.update("DELETE FROM departure_guide_assignment WHERE departure_id=?", departureId);
+            } else {
+                if (phase(schedule, closeout) == Phase.COMPLETED || phase(schedule, closeout) == Phase.CANCELLED) {
+                    throw conflict("Không thể phân công chuyến đã chốt hoặc đã hủy.");
+                }
+                jdbc.update("INSERT INTO departure_guide_lock(guide_id) VALUES(?) ON DUPLICATE KEY UPDATE guide_id=guide_id", guideId);
+                jdbc.queryForObject("SELECT guide_id FROM departure_guide_lock WHERE guide_id=? FOR UPDATE", Integer.class, guideId);
+                overlap = overlap(departureId, guideId, schedule, preloadedSchedules);
+                if (overlap != null && (!override || reason == null || reason.isBlank()))
+                    throw conflict("GUIDE_SCHEDULE_CONFLICT: Trùng lịch #" + overlap);
+                if (overlap != null) audit(departureId, admin, "GUIDE_OVERRIDE", "Lịch #" + overlap + " · " + reason.strip());
+                jdbc.update("""
+                        INSERT INTO departure_guide_assignment(departure_id,guide_account_id,assigned_by,assigned_at)
+                        VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE guide_account_id=VALUES(guide_account_id),
+                        assigned_by=VALUES(assigned_by),assigned_at=VALUES(assigned_at)
+                        """, departureId, guideId, admin, LocalDateTime.now(clock));
+            }
+            audit(departureId, admin, "GUIDE_ASSIGNMENT", "Tài khoản " + previous + " → " + guideId);
+            String action = guideId == null ? "GUIDE_UNASSIGNED" : overlap == null ? "GUIDE_ASSIGNED" : "GUIDE_CONFLICT_OVERRIDDEN";
+            auditEvents.record(actorProfile, action, "DEPARTURE", departureId, departureLabel(departureId, schedule),
+                    guideId == null ? "Gỡ phân công hướng dẫn viên" : "Phân công hướng dẫn viên",
+                    overlap == null ? null : reason.strip(), previous == null ? Map.of() : Map.of("guideAccountId", previous),
+                    guideId == null ? Map.of() : Map.of("guideAccountId", guideId));
+            return manifest(departureId, schedule, closeout);
+        });
     }
 
-    @Transactional(readOnly = true)
     public java.util.Map<Integer, Integer> guideConflicts(int departureId, List<Integer> ids) {
         requireAdmin();
         if (ids == null || ids.size() > 30 || ids.stream().anyMatch(id -> id == null || id < 1))
@@ -265,7 +300,6 @@ public class DepartureManifestService {
         return null;
     }
 
-    @Transactional(readOnly = true)
     public java.util.Map<Integer, String> contacts(int departureId) {
         requireOperator(departureId);
         var manifest = get(departureId);
@@ -285,57 +319,59 @@ public class DepartureManifestService {
         return result;
     }
 
-    @Transactional(readOnly = true)
     public Report report(int departureId) {
         requireOperator(departureId);
         return reportRow(departureId);
     }
 
-    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Report saveReport(int id, boolean submit, String summary, String incident, String handover) {
         int actor = requireOperator(id);
         var schedule = schedule(id);
-        var closeout = lock(id);
-        requireAssignedGuide(id, actor);
-        var current = manifest(id, schedule, closeout);
-        if (current.phase() != Phase.IN_PROGRESS && current.phase() != Phase.AWAITING_CLOSEOUT)
-            throw conflict("Chỉ lập báo cáo khi chuyến đang đi hoặc chờ chốt.");
-        var prior = reportRow(id);
-        if (prior != null && List.of("SUBMITTED", "APPROVED").contains(prior.status())) {
-            if (submit && "SUBMITTED".equals(prior.status()) && prior.guideId() == actor
-                    && java.util.Objects.equals(prior.summary(), summary)
-                    && java.util.Objects.equals(prior.incidentNote(), incident)
-                    && java.util.Objects.equals(prior.handoverNote(), handover)) return prior;
-            throw conflict("Báo cáo đã nộp hoặc đã duyệt.");
-        }
-        if (submit && (current.phase() != Phase.AWAITING_CLOSEOUT || !terminal(current) || handover == null || handover.isBlank()))
-            throw conflict("Cần qua giờ về, xử lý xong danh sách khách và ghi nội dung bàn giao trước khi nộp.");
-        jdbc.update("""
-                INSERT INTO departure_trip_report(departure_id,guide_id,status,summary,incident_note,handover_note,submitted_at)
-                VALUES(?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE guide_id=VALUES(guide_id),status=VALUES(status),
-                summary=VALUES(summary),incident_note=VALUES(incident_note),handover_note=VALUES(handover_note),
-                submitted_at=VALUES(submitted_at),reviewed_at=NULL,reviewed_by=NULL
-                """, id, actor, submit ? "SUBMITTED" : "DRAFT", summary, incident, handover, submit ? LocalDateTime.now(clock) : null);
-        if (submit) audit(id, actor, "REPORT_SUBMITTED", null);
-        return reportRow(id);
+        return readCommittedTx.execute(txStatus -> {
+            var closeout = lock(id);
+            requireAssignedGuide(id, actor);
+            var current = manifest(id, schedule, closeout);
+            if (current.phase() != Phase.IN_PROGRESS && current.phase() != Phase.AWAITING_CLOSEOUT)
+                throw conflict("Chỉ lập báo cáo khi chuyến đang đi hoặc chờ chốt.");
+            var prior = reportRow(id);
+            if (prior != null && List.of("SUBMITTED", "APPROVED").contains(prior.status())) {
+                if (submit && "SUBMITTED".equals(prior.status()) && prior.guideId() == actor
+                        && java.util.Objects.equals(prior.summary(), summary)
+                        && java.util.Objects.equals(prior.incidentNote(), incident)
+                        && java.util.Objects.equals(prior.handoverNote(), handover)) return prior;
+                throw conflict("Báo cáo đã nộp hoặc đã duyệt.");
+            }
+            if (submit && (current.phase() != Phase.AWAITING_CLOSEOUT || !terminal(current) || handover == null || handover.isBlank()))
+                throw conflict("Cần qua giờ về, xử lý xong danh sách khách và ghi nội dung bàn giao trước khi nộp.");
+            jdbc.update("""
+                    INSERT INTO departure_trip_report(departure_id,guide_id,status,summary,incident_note,handover_note,submitted_at)
+                    VALUES(?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE guide_id=VALUES(guide_id),status=VALUES(status),
+                    summary=VALUES(summary),incident_note=VALUES(incident_note),handover_note=VALUES(handover_note),
+                    submitted_at=VALUES(submitted_at),reviewed_at=NULL,reviewed_by=NULL
+                    """, id, actor, submit ? "SUBMITTED" : "DRAFT", summary, incident, handover, submit ? LocalDateTime.now(clock) : null);
+            if (submit) audit(id, actor, "REPORT_SUBMITTED", null);
+            return reportRow(id);
+        });
     }
 
-    @Transactional
     public Report review(int id, boolean approve, String comment) {
         int actor = requireAdmin();
-        if (lock(id).at() != null) throw conflict("Chuyến đã chốt.");
-        var report = reportRow(id);
-        if (report == null || !"SUBMITTED".equals(report.status())) throw conflict("Chưa có báo cáo đang chờ duyệt.");
-        if (!approve && (comment == null || comment.isBlank())) throw conflict("Cần lý do yêu cầu bổ sung.");
-        String status = approve ? "APPROVED" : "REVISION_REQUESTED";
-        jdbc.update("""
-                UPDATE departure_trip_report SET status=?,reviewed_by=?,reviewed_at=?,admin_comment=? WHERE departure_id=?
-                """, status, actor, LocalDateTime.now(clock), comment, id);
-        audit(id, actor, status, comment);
-        auditEvents.record(actor, "TRIP_REPORT_REVIEWED", "DEPARTURE", id, "Chuyến #" + id,
-                approve ? "Duyệt báo cáo chuyến" : "Yêu cầu bổ sung báo cáo chuyến",
-                comment, Map.of("reportStatus", report.status()), Map.of("reportStatus", status));
-        return reportRow(id);
+        var actorProfile = auditEvents.resolveActor(actor);
+        return tx.execute(txStatus -> {
+            if (lock(id).at() != null) throw conflict("Chuyến đã chốt.");
+            var report = reportRow(id);
+            if (report == null || !"SUBMITTED".equals(report.status())) throw conflict("Chưa có báo cáo đang chờ duyệt.");
+            if (!approve && (comment == null || comment.isBlank())) throw conflict("Cần lý do yêu cầu bổ sung.");
+            String status = approve ? "APPROVED" : "REVISION_REQUESTED";
+            jdbc.update("""
+                    UPDATE departure_trip_report SET status=?,reviewed_by=?,reviewed_at=?,admin_comment=? WHERE departure_id=?
+                    """, status, actor, LocalDateTime.now(clock), comment, id);
+            audit(id, actor, status, comment);
+            auditEvents.record(actorProfile, "TRIP_REPORT_REVIEWED", "DEPARTURE", id, "Chuyến #" + id,
+                    approve ? "Duyệt báo cáo chuyến" : "Yêu cầu bổ sung báo cáo chuyến",
+                    comment, Map.of("reportStatus", report.status()), Map.of("reportStatus", status));
+            return reportRow(id);
+        });
     }
 
     private Report reportRow(int id) {
@@ -347,55 +383,60 @@ public class DepartureManifestService {
                 .stream().findFirst().orElse(null);
     }
 
-    @Transactional(readOnly = true)
     public List<Checkpoint> checkpoints(int id) {
         requireOperator(id);
-        return checkpointRows(id);
+        return checkpointRows(id, fetchItinerary(id));
     }
 
-    @Transactional(isolation = Isolation.READ_COMMITTED)
     public List<Checkpoint> progress(int id, int itineraryId, Progress status, String note) {
         int actor = requireOperator(id);
-        var schedule = schedule(id);
-        var closeout = lock(id);
-        requireAssignedGuide(id, actor);
-        var phase = phase(schedule, closeout);
-        var report = reportRow(id);
-        if ((phase != Phase.IN_PROGRESS && phase != Phase.AWAITING_CLOSEOUT)
-                || report != null && List.of("SUBMITTED", "APPROVED").contains(report.status()))
-            throw conflict("Chuyến chưa chạy hoặc dữ liệu tiến độ đã khóa.");
         if ((status == Progress.SKIPPED || status == Progress.DELAYED) && (note == null || note.isBlank()))
             throw conflict("Cần ghi lý do trễ hoặc bỏ chặng.");
-        if (checkpointRows(id).stream().noneMatch(row -> row.id() == itineraryId))
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Chặng không thuộc lịch trình chuyến.");
-        var now = LocalDateTime.now(clock);
-        jdbc.update("""
-                INSERT INTO departure_itinerary_progress(departure_id,itinerary_id,status,actual_time,note,updated_by,updated_at)
-                VALUES(?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE status=VALUES(status),actual_time=VALUES(actual_time),
-                note=VALUES(note),updated_by=VALUES(updated_by),updated_at=VALUES(updated_at)
-                """, id, itineraryId, status.name(), now, note, actor, now);
-        audit(id, actor, "ITINERARY_PROGRESS", "#" + itineraryId + " " + status + (note == null ? "" : " · " + note));
-        return checkpointRows(id);
+        var schedule = schedule(id);
+        var itinerary = fetchItinerary(id);
+        return readCommittedTx.execute(txStatus -> {
+            var closeout = lock(id);
+            requireAssignedGuide(id, actor);
+            var phase = phase(schedule, closeout);
+            var report = reportRow(id);
+            if ((phase != Phase.IN_PROGRESS && phase != Phase.AWAITING_CLOSEOUT)
+                    || report != null && List.of("SUBMITTED", "APPROVED").contains(report.status()))
+                throw conflict("Chuyến chưa chạy hoặc dữ liệu tiến độ đã khóa.");
+            if (checkpointRows(id, itinerary).stream().noneMatch(row -> row.id() == itineraryId))
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Chặng không thuộc lịch trình chuyến.");
+            var now = LocalDateTime.now(clock);
+            jdbc.update("""
+                    INSERT INTO departure_itinerary_progress(departure_id,itinerary_id,status,actual_time,note,updated_by,updated_at)
+                    VALUES(?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE status=VALUES(status),actual_time=VALUES(actual_time),
+                    note=VALUES(note),updated_by=VALUES(updated_by),updated_at=VALUES(updated_at)
+                    """, id, itineraryId, status.name(), now, note, actor, now);
+            audit(id, actor, "ITINERARY_PROGRESS", "#" + itineraryId + " " + status + (note == null ? "" : " · " + note));
+            return checkpointRows(id, itinerary);
+        });
     }
 
-    private List<Checkpoint> checkpointRows(int id) {
+    private List<Map<String, Object>> fetchItinerary(int id) {
+        try {
+            return tours.getItinerary(id);
+        } catch (FeignException unavailable) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Chưa tải được lịch trình chuyến.");
+        }
+    }
+
+    private List<Checkpoint> checkpointRows(int id, List<Map<String, Object>> itinerary) {
         var saved = new java.util.HashMap<Integer, Checkpoint>();
         jdbc.query("SELECT * FROM departure_itinerary_progress WHERE departure_id=?", rs -> {
             int key = rs.getInt("itinerary_id");
             saved.put(key, new Checkpoint(key, 0, "", Progress.valueOf(rs.getString("status")),
                     rs.getObject("actual_time", LocalDateTime.class), rs.getString("note")));
         }, id);
-        try {
-            return tours.getItinerary(id).stream().map(row -> {
-                int key = ((Number) row.get("id")).intValue();
-                var change = saved.get(key);
-                return new Checkpoint(key, ((Number) row.get("day")).intValue(), String.valueOf(row.get("title")),
-                        change == null ? Progress.NOT_STARTED : change.status(), change == null ? null : change.actualTime(),
-                        change == null ? null : change.note());
-            }).toList();
-        } catch (FeignException unavailable) {
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Chưa tải được lịch trình chuyến.");
-        }
+        return itinerary.stream().map(row -> {
+            int key = ((Number) row.get("id")).intValue();
+            var change = saved.get(key);
+            return new Checkpoint(key, ((Number) row.get("day")).intValue(), String.valueOf(row.get("title")),
+                    change == null ? Progress.NOT_STARTED : change.status(), change == null ? null : change.actualTime(),
+                    change == null ? null : change.note());
+        }).toList();
     }
 
     private void requireAssignedGuide(int id, int actor) {
@@ -517,7 +558,9 @@ public class DepartureManifestService {
         try {
             for (int offset = 0; offset < legacy.size(); offset += 100) {
                 var batch = legacy.subList(offset, Math.min(legacy.size(), offset + 100));
-                for (var invoice : invoices.getInvoicesBatch(batch)) {
+                var batchInvoices = invoices.getInvoicesBatch(batch);
+                if (batchInvoices == null) continue;
+                for (var invoice : batchInvoices) {
                     if ("PAID".equals(invoice.get("status")) && invoice.get("bookingId") instanceof Number booking
                             && batch.contains(booking.intValue())) paid.add(booking.intValue());
                 }
@@ -533,7 +576,7 @@ public class DepartureManifestService {
         if (closeout.at() != null) return Phase.COMPLETED;
         if ("CANCELLED".equals(schedule.status())) return Phase.CANCELLED;
         if ("SUSPENDED".equals(schedule.status())) return Phase.INCIDENT;
-        if (!"OPEN".equals(schedule.status())) return Phase.SCHEDULED;
+        if (!"OPEN".equals(schedule.status()) && !"REPLACEMENT_ONLY".equals(schedule.status())) return Phase.SCHEDULED;
         var now = LocalDateTime.now(clock);
         if (closeout.actualDepartureAt() != null)
             return now.isBefore(schedule.returns()) ? Phase.IN_PROGRESS : Phase.AWAITING_CLOSEOUT;

@@ -58,6 +58,26 @@ public record DepartureMeetingPoint(String address, String landmark,
                 """, departureId, departureId);
     }
 
+    public static java.util.Map<Integer, List<DepartureMeetingPoint>> allOptionsByDeparture(JdbcTemplate jdbc) {
+        var result = new java.util.LinkedHashMap<Integer, List<DepartureMeetingPoint>>();
+        jdbc.query("""
+                SELECT departure_id,address,landmark,arrival_time,directions_url,revision_key FROM (
+                  SELECT departure_id,address,landmark,arrival_time,directions_url,revision_key,1 AS stop_order
+                    FROM departure_meeting_point
+                  UNION ALL
+                  SELECT departure_id,address,landmark,CAST(arrival_time AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_unicode_ci,directions_url,revision_key,stop_order
+                    FROM departure_extra_meeting_point
+                ) stops ORDER BY departure_id, stop_order
+                """, rs -> {
+            int departureId = rs.getInt("departure_id");
+            result.computeIfAbsent(departureId, ignored -> new java.util.ArrayList<>())
+                    .add(new DepartureMeetingPoint(rs.getString("address"), rs.getString("landmark"),
+                            readTime(rs.getString("arrival_time")), rs.getString("directions_url"),
+                            rs.getString("revision_key")));
+        });
+        return result;
+    }
+
     public static void requireValidPickup(JdbcTemplate jdbc, int departureId) {
         if (options(jdbc, departureId).stream().noneMatch(point ->
                 point.address() != null && !point.address().isBlank() && point.arrivalTime() != null))

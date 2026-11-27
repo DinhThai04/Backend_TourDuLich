@@ -402,35 +402,47 @@ public class BookingChangeService {
 
 	public Map<String, Object> shop(ChangeRequests.Shop input, boolean preview) {
 		checkPermission("SHOP_CHANGE_CREATE");
-		return tx.execute(status -> {
-            // Serialize declaring an incident with confirming an actual departure.
-			if (!preview) {
-                jdbc.update("""
-                        INSERT INTO departure_manifest(departure_id) VALUES(?)
-                        ON DUPLICATE KEY UPDATE departure_id=departure_id
-                        """, input.sourceId());
-				var previous = jdbc.queryForList(
-						"SELECT * FROM departure_change WHERE client_key=?", input.clientKey());
-				if (!previous.isEmpty()) {
-					require(n(previous.getFirst(), "source_departure_id") == input.sourceId(),
-							"Mã yêu cầu đã được dùng");
-					return previous.getFirst();
-				}
-			}
-
-            requireUnstartedManifest(input.sourceId(), !preview);
-            var source = ledger.readDepartures(input.sourceId()).get(input.sourceId());
-			int occupiedSeats = validateShop(input, source, preview);
+		if (preview) {
+			requireUnstartedManifest(input.sourceId(), false);
+			var source = ledger.readDepartures(input.sourceId()).get(input.sourceId());
+			int occupiedSeats = validateShop(input, source, true);
 			var bookings = jdbc.queryForList(
 					"SELECT * FROM booking WHERE tour_departure_id=? AND status='CONFIRMED' ORDER BY id",
 					input.sourceId());
-			if (preview) {
-				return Map.of(
-						"bookingCount", bookings.size(),
-						"occupiedSeats", occupiedSeats,
-						"capacity", input.capacity(),
-						"version", v(source));
+			return Map.of(
+					"bookingCount", bookings.size(),
+					"occupiedSeats", occupiedSeats,
+					"capacity", input.capacity(),
+					"version", v(source));
+		}
+		var existing = jdbc.queryForList(
+				"SELECT * FROM departure_change WHERE client_key=?", input.clientKey());
+		if (!existing.isEmpty()) {
+			require(n(existing.getFirst(), "source_departure_id") == input.sourceId(),
+					"Mã yêu cầu đã được dùng");
+			return existing.getFirst();
+		}
+		var actor = adminAudit == null ? null : adminAudit.resolveActor(access.accountId());
+		return tx.execute(status -> {
+			// Serialize declaring an incident with confirming an actual departure.
+			jdbc.update("""
+					INSERT INTO departure_manifest(departure_id) VALUES(?)
+					ON DUPLICATE KEY UPDATE departure_id=departure_id
+					""", input.sourceId());
+			var previous = jdbc.queryForList(
+					"SELECT * FROM departure_change WHERE client_key=?", input.clientKey());
+			if (!previous.isEmpty()) {
+				require(n(previous.getFirst(), "source_departure_id") == input.sourceId(),
+						"Mã yêu cầu đã được dùng");
+				return previous.getFirst();
 			}
+
+			requireUnstartedManifest(input.sourceId(), true);
+			var source = ledger.readDepartures(input.sourceId()).get(input.sourceId());
+			validateShop(input, source, false);
+			var bookings = jdbc.queryForList(
+					"SELECT * FROM booking WHERE tour_departure_id=? AND status='CONFIRMED' ORDER BY id",
+					input.sourceId());
 
 			var replacement = tourClient.createReplacement(Map.of(
 					"tourId", source.get("tour_id"),
@@ -446,10 +458,10 @@ public class BookingChangeService {
 					""", input.clientKey(), input.sourceId(), target, input.reasonCode(), input.reason(),
 					input.evidence(), input.responseDeadline(), access.accountId(), now());
 			tourClient.updateOperationalStatus(input.sourceId(), "SUSPENDED");
-            if (adminAudit != null) adminAudit.record(access.accountId(), "DEPARTURE_INCIDENT_DECLARED",
-                    "DEPARTURE", input.sourceId(), "Chuyến " + Objects.toString(source.get("tour_code"), "#" + input.sourceId()),
-                    "Chuyển chuyến sang xử lý sự cố", input.reason(), Map.of("status", "OPEN"),
-                    Map.of("status", "INCIDENT", "caseId", root));
+			if (adminAudit != null) adminAudit.record(actor, "DEPARTURE_INCIDENT_DECLARED",
+					"DEPARTURE", input.sourceId(), "Chuyến " + Objects.toString(source.get("tour_code"), "#" + input.sourceId()),
+					"Chuyển chuyến sang xử lý sự cố", input.reason(), Map.of("status", "OPEN"),
+					Map.of("status", "INCIDENT", "caseId", root));
 
 			for (var booking : bookings) {
 				var pendingChanges = jdbc.queryForList(
@@ -518,6 +530,11 @@ public class BookingChangeService {
 	public Map<String, Object> review(long id, ChangeRequests.Decision input) {
 		checkPermission("CHANGES_REVIEW");
 		var before = findChange(id);
+		if ("APPROVE".equals(input.action()) && "APPROVED".equals(before.get("status"))) {
+			return before;
+		}
+		var actor = adminAudit != null && "APPROVE".equals(input.action())
+				? adminAudit.resolveActor(access.accountId()) : null;
 		return tx.execute(status -> {
 			var departures = ledger.lockDepartures(
 					n(before, "source_departure_id"), n(before, "target_departure_id"));
@@ -566,11 +583,11 @@ public class BookingChangeService {
 				require("APPROVE".equals(input.action()), "Thao tác không hợp lệ");
 				apply(change, booking, departures.get(n(change, "source_departure_id")),
 						departures.get(n(change, "target_departure_id")));
-                int bookingId = n(booking, "id");
-                if (adminAudit != null) adminAudit.record(access.accountId(), "BOOKING_RESCHEDULED", "BOOKING", bookingId,
-                        "Đơn #" + bookingId, "Chuyển lịch đặt chỗ", input.note(),
-                        Map.of("departureId", n(change, "source_departure_id")),
-                        Map.of("departureId", n(change, "target_departure_id")));
+				int bookingId = n(booking, "id");
+				if (adminAudit != null) adminAudit.record(actor, "BOOKING_RESCHEDULED", "BOOKING", bookingId,
+						"Đơn #" + bookingId, "Chuyển lịch đặt chỗ", input.note(),
+						Map.of("departureId", n(change, "source_departure_id")),
+						Map.of("departureId", n(change, "target_departure_id")));
 			}
 			return findChange(id);
 		});
@@ -579,6 +596,8 @@ public class BookingChangeService {
 	public Map<String, Object> refund(long id, ChangeRequests.Refund input) {
 		checkPermission("REFUNDS_RECORD");
 		var before = findChange(id);
+		var actor = adminAudit != null && !"REFUNDED".equals(before.get("status"))
+				? adminAudit.resolveActor(access.accountId()) : null;
 		return tx.execute(status -> {
 			var source = ledger.lockDepartures(n(before, "source_departure_id"))
 					.get(n(before, "source_departure_id"));
@@ -626,9 +645,9 @@ public class BookingChangeService {
 					  refund_recorded_at=? WHERE id=?
 					""", amount, input.reference(), access.accountId(), now(), id);
 			state(id, "REFUNDED", false, input.note());
-            if (adminAudit != null) adminAudit.record(access.accountId(), "BOOKING_REFUND_RECORDED", "BOOKING", bookingId,
-                    "Đơn #" + bookingId, "Ghi nhận hoàn tiền hồ sơ dời lịch", input.note(),
-                    Map.of("status", change.get("status")), Map.of("status", "REFUNDED", "amountVnd", amount, "reference", input.reference()));
+			if (adminAudit != null) adminAudit.record(actor, "BOOKING_REFUND_RECORDED", "BOOKING", bookingId,
+					"Đơn #" + bookingId, "Ghi nhận hoàn tiền hồ sơ dời lịch", input.note(),
+					Map.of("status", change.get("status")), Map.of("status", "REFUNDED", "amountVnd", amount, "reference", input.reference()));
 			ledger.assertLedger(n(source, "id"));
 			return findChange(id);
 		});
@@ -637,6 +656,10 @@ public class BookingChangeService {
 	public Map<String, Object> activate(long rootId) {
 		checkPermission("SHOP_CHANGE_CREATE");
 		var root = findDepartureChange(rootId);
+		if ("COMPLETED".equals(root.get("status"))) {
+			return root;
+		}
+		var actor = adminAudit == null ? null : adminAudit.resolveActor(access.accountId());
 		return tx.execute(status -> {
 			var departures = ledger.lockDepartures(
 					n(root, "source_departure_id"), n(root, "target_departure_id"));
@@ -658,14 +681,14 @@ public class BookingChangeService {
 			for (var pending : pendingChanges) {
 				state(((Number) pending.get("id")).longValue(), "WITHDRAWN", false, "Booking cũ đã kết thúc");
 			}
-            int sourceId = n(root, "source_departure_id");
-            // Open first so a missing pickup point leaves the source incident available for retry.
+			int sourceId = n(root, "source_departure_id");
+			// Open first so a missing pickup point leaves the source incident available for retry.
 			tourClient.updateOperationalStatus(n(root, "target_departure_id"), "OPEN");
 			tourClient.updateOperationalStatus(sourceId, "CANCELLED");
-            var source = departures.get(sourceId);
-            if (adminAudit != null) adminAudit.record(access.accountId(), "DEPARTURE_CANCELLED", "DEPARTURE", sourceId,
-                    "Chuyến " + Objects.toString(source.get("tour_code"), "#" + sourceId), "Hủy chuyến do sự cố",
-                    Objects.toString(current.get("reason"), null), Map.of("status", "SUSPENDED"), Map.of("status", "CANCELLED"));
+			var source = departures.get(sourceId);
+			if (adminAudit != null) adminAudit.record(actor, "DEPARTURE_CANCELLED", "DEPARTURE", sourceId,
+					"Chuyến " + Objects.toString(source.get("tour_code"), "#" + sourceId), "Hủy chuyến do sự cố",
+					Objects.toString(current.get("reason"), null), Map.of("status", "SUSPENDED"), Map.of("status", "CANCELLED"));
 			jdbc.update("UPDATE departure_change SET status='COMPLETED',completed_at=? WHERE id=?",
 					now(), rootId);
 			return jdbc.queryForMap("SELECT * FROM departure_change WHERE id=?", rootId);

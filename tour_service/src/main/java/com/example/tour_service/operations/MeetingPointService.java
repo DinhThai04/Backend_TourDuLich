@@ -7,10 +7,16 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import java.time.format.DateTimeFormatter;
 import java.util.Objects;
 import java.util.List;
+import java.util.Locale;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.http.HttpStatus;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import org.springframework.web.server.ResponseStatusException;
 
@@ -19,11 +25,23 @@ public class MeetingPointService {
 	private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm:ss");
 	private final JdbcTemplate jdbc;
 	private final OperationAudit audit;
+	private final AdminAuditEvents adminAudit;
+	private final TransactionTemplate transactions;
 
 	public MeetingPointService(JdbcTemplate jdbc, OperationAudit audit) {
+		this(jdbc, audit, null, null);
+	}
+
+	@Autowired
+	public MeetingPointService(JdbcTemplate jdbc, OperationAudit audit, AdminAuditEvents adminAudit,
+			PlatformTransactionManager transactionManager) {
 		this.jdbc = jdbc;
 		this.audit = audit;
+		this.adminAudit = adminAudit;
+		this.transactions = transactionManager == null ? null : new TransactionTemplate(transactionManager);
 	}
+
+    private record DepartureRow(String status, String tourCode) {}
 
     @Transactional(readOnly = true)
 	public DepartureMeetingPoint get(int departureId, Integer tourId) {
@@ -40,22 +58,36 @@ public class MeetingPointService {
         return points;
     }
 
-    @Transactional
     public DepartureMeetingPoint put(int departureId, DepartureMeetingPoint input) {
-        lock(departureId);
+        if (input == null) throw invalid("Vui lòng nhập thông tin điểm tập trung.");
         var point = normalize(input);
-        var before = DepartureMeetingPoint.options(jdbc, departureId);
-        var after = new ArrayList<>(before);
-        if (!after.isEmpty()) after.removeFirst();
-        if (point != null) after.addFirst(point);
-        var saved = save(departureId, before, after);
-        return saved.isEmpty() ? null : saved.getFirst();
+        if (point != null && point.arrivalTime() == null)
+            throw invalid("Vui lòng nhập địa chỉ và giờ có mặt cho điểm tập trung.");
+        var actor = adminAudit == null ? null : adminAudit.currentActor();
+        return inTx(() -> {
+            var dep = lock(departureId);
+            var before = DepartureMeetingPoint.options(jdbc, departureId);
+            var after = new ArrayList<>(before);
+            if (!after.isEmpty()) after.removeFirst();
+            if (point != null) {
+                String normalizedAddress = point.address().toLowerCase(Locale.ROOT);
+                if (after.stream().anyMatch(existing -> existing.address() != null
+                        && existing.address().toLowerCase(Locale.ROOT).equals(normalizedAddress)
+                        && Objects.equals(existing.arrivalTime(), point.arrivalTime())))
+                    throw invalid("Điểm tập trung bị trùng địa chỉ và giờ có mặt.");
+                after.addFirst(point);
+            }
+            if ("OPEN".equals(dep.status()) && after.isEmpty())
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "Lịch khởi hành đang mở bán phải có ít nhất một điểm tập trung.");
+            var saved = save(departureId, dep, actor, before, after);
+            return saved.isEmpty() ? null : saved.getFirst();
+        });
     }
 
-    @Transactional
     public List<DepartureMeetingPoint> replace(int departureId,
             List<DepartureMeetingPoint> input) {
-        if (input.size() > 3) throw invalid("Mỗi chuyến nhận tối đa ba điểm tập trung.");
+        if (input == null || input.size() > 3) throw invalid("Mỗi chuyến nhận tối đa ba điểm tập trung.");
         var points = new ArrayList<DepartureMeetingPoint>();
         for (var point : input) {
             if (point == null) throw invalid("Vui lòng nhập địa chỉ cho mọi điểm tập trung.");
@@ -67,8 +99,14 @@ public class MeetingPointService {
                 throw invalid("Điểm tập trung bị trùng địa chỉ và giờ có mặt.");
             points.add(normalized);
         }
-        lock(departureId);
-        return save(departureId, DepartureMeetingPoint.options(jdbc, departureId), points);
+        var actor = adminAudit == null ? null : adminAudit.currentActor();
+        return inTx(() -> {
+            var dep = lock(departureId);
+            if ("OPEN".equals(dep.status()) && points.isEmpty())
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "Lịch khởi hành đang mở bán phải có ít nhất một điểm tập trung.");
+            return save(departureId, dep, actor, DepartureMeetingPoint.options(jdbc, departureId), points);
+        });
     }
 
     @Transactional(readOnly = true)
@@ -76,9 +114,18 @@ public class MeetingPointService {
         DepartureMeetingPoint.requireValidPickup(jdbc, departureId);
     }
 
-    private void lock(int departureId) {
-        if (jdbc.queryForList("SELECT id FROM tour_departure WHERE id=? FOR UPDATE", departureId).isEmpty())
+    private <T> T inTx(java.util.function.Supplier<T> action) {
+        return transactions == null ? action.get() : transactions.execute(status -> action.get());
+    }
+
+    private DepartureRow lock(int departureId) {
+        var rows = jdbc.queryForList("SELECT id, operational_status, tour_code FROM tour_departure WHERE id=? FOR UPDATE", departureId);
+        if (rows.isEmpty())
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy lịch khởi hành");
+        var row = rows.getFirst();
+        Object status = row.get("operational_status");
+        Object code = row.get("tour_code");
+        return new DepartureRow(status == null ? null : status.toString(), code == null ? null : code.toString());
     }
 
     private boolean publicRead(Integer tourId) {
@@ -96,8 +143,8 @@ public class MeetingPointService {
         return address == null ? null : new DepartureMeetingPoint(address, landmark, input.arrivalTime(), url);
     }
 
-    private List<DepartureMeetingPoint> save(int id, List<DepartureMeetingPoint> before,
-            List<DepartureMeetingPoint> requested) {
+    private List<DepartureMeetingPoint> save(int id, DepartureRow dep, AdminAuditEvents.Actor actor,
+            List<DepartureMeetingPoint> before, List<DepartureMeetingPoint> requested) {
         var after = requested.stream().map(point -> before.stream()
                 .filter(old -> old.withRevision(null).equals(point.withRevision(null))).findFirst()
                 .orElseGet(() -> point.withRevision(java.util.UUID.randomUUID().toString()))).toList();
@@ -116,8 +163,27 @@ public class MeetingPointService {
                     VALUES (?,?,?,?,?,?,?)
                     """, id, index + 1, point.address(), point.landmark(), time, point.directionsUrl(), point.revisionKey());
         }
-        audit.record("MEETING_POINT", id, before.toString(), after.toString());
+        if (audit != null) audit.record("MEETING_POINT", id, before.toString(), after.toString());
+        if (adminAudit != null) {
+            boolean deleted = after.isEmpty()
+                    || (after.size() < before.size() && after.stream().allMatch(before::contains));
+            String actionCode = deleted ? "MEETING_POINT_DELETED" : "MEETING_POINTS_UPDATED";
+            String label = dep.tourCode() == null || dep.tourCode().isBlank() ? "Chuyến #" + id : "Chuyến " + dep.tourCode();
+            String summary = deleted ? "Xóa điểm tập trung" : "Cập nhật điểm tập trung";
+            adminAudit.record(actor, actionCode, "OPERATIONS", "DEPARTURE", id, label, summary, null,
+                    Map.of("meetingPoints", before.stream().map(MeetingPointService::auditPoint).toList()),
+                    Map.of("meetingPoints", after.stream().map(MeetingPointService::auditPoint).toList()));
+        }
         return after;
+    }
+
+    private static Map<String, Object> auditPoint(DepartureMeetingPoint point) {
+        var map = new LinkedHashMap<String, Object>();
+        map.put("address", point.address());
+        map.put("landmark", point.landmark());
+        map.put("arrivalTime", point.arrivalTime() == null ? null : CLOCK.format(point.arrivalTime()));
+        map.put("directionsUrl", point.directionsUrl());
+        return map;
     }
 
     private ResponseStatusException invalid(String message) {
