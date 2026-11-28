@@ -176,7 +176,7 @@ CREATE TABLE IF NOT EXISTS `departure_manifest` (
   PRIMARY KEY (`departure_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- V007 + V012
+-- V007 + V012 + V020
 CREATE TABLE IF NOT EXISTS `departure_attendance` (
   `departure_id` INT NOT NULL,
   `customer_id` INT NOT NULL,
@@ -184,17 +184,21 @@ CREATE TABLE IF NOT EXISTS `departure_attendance` (
   `updated_at` DATETIME NOT NULL,
   `updated_by` INT NOT NULL,
   `note` VARCHAR(500) DEFAULT NULL, -- V012
+  `method` VARCHAR(16) NOT NULL DEFAULT 'MANUAL', -- V020: MANUAL|QR
   PRIMARY KEY (`departure_id`,`customer_id`),
   CONSTRAINT `fk_attendance_manifest` FOREIGN KEY (`departure_id`) REFERENCES `departure_manifest` (`departure_id`),
   CONSTRAINT `fk_attendance_customer` FOREIGN KEY (`customer_id`) REFERENCES `customer` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- V008
+-- V008 + V019
 CREATE TABLE IF NOT EXISTS `departure_guide_assignment` (
   `departure_id` INT NOT NULL,
   `guide_account_id` INT NOT NULL, -- logical ref to sgu_auth.users(id)
   `assigned_by` INT NOT NULL,
   `assigned_at` DATETIME NOT NULL,
+  `status` VARCHAR(20) NOT NULL DEFAULT 'ASSIGNED', -- V019: ASSIGNED|ACKNOWLEDGED|DECLINED
+  `responded_at` DATETIME DEFAULT NULL,             -- V019
+  `decline_reason` VARCHAR(500) DEFAULT NULL,       -- V019
   PRIMARY KEY (`departure_id`),
   INDEX `ix_guide_departures` (`guide_account_id`,`departure_id`),
   CONSTRAINT `fk_guide_manifest` FOREIGN KEY (`departure_id`) REFERENCES `departure_manifest` (`departure_id`)
@@ -243,6 +247,41 @@ CREATE TABLE IF NOT EXISTS `departure_itinerary_progress` (
   `updated_by` INT NOT NULL,
   `updated_at` DATETIME NOT NULL,
   PRIMARY KEY (`departure_id`,`itinerary_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- V020: HDV incidents & in-app notifications
+CREATE TABLE IF NOT EXISTS `departure_incident` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `departure_id` INT NOT NULL,
+  `reported_by` INT NOT NULL,
+  `severity` VARCHAR(16) NOT NULL,
+  `category` VARCHAR(40) NOT NULL,
+  `title` VARCHAR(200) NOT NULL,
+  `description` VARCHAR(2000) NOT NULL,
+  `status` VARCHAR(20) NOT NULL DEFAULT 'OPEN',
+  `resolved_by` INT DEFAULT NULL,
+  `resolved_at` DATETIME DEFAULT NULL,
+  `resolution_note` VARCHAR(1000) DEFAULT NULL,
+  `created_at` DATETIME NOT NULL,
+  `updated_at` DATETIME NOT NULL,
+  PRIMARY KEY (`id`),
+  INDEX `ix_incident_departure` (`departure_id`, `status`),
+  INDEX `ix_incident_severity` (`severity`, `status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `user_notification` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `user_id` INT NOT NULL,
+  `type` VARCHAR(50) NOT NULL,
+  `title` VARCHAR(200) NOT NULL,
+  `body` VARCHAR(1000) NOT NULL,
+  `entity_type` VARCHAR(40) DEFAULT NULL,
+  `entity_id` INT DEFAULT NULL,
+  `action_url` VARCHAR(300) DEFAULT NULL,
+  `read_at` DATETIME DEFAULT NULL,
+  `created_at` DATETIME NOT NULL,
+  PRIMARY KEY (`id`),
+  INDEX `ix_user_notif_user` (`user_id`, `read_at`, `created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `booking_saga` (
@@ -308,7 +347,7 @@ CREATE TABLE IF NOT EXISTS `booking_dead_letter` (
 -- ============================================================
 CREATE TABLE IF NOT EXISTS `payment` (
   `id` INT NOT NULL AUTO_INCREMENT,
-  `method` TINYINT DEFAULT NULL,
+  `method` INT DEFAULT NULL,
   `account_id` INT NOT NULL, -- logical ref to sgu_auth.users(id)
   `booking_id` INT NOT NULL,
   `day_of_pay` DATETIME(6) NOT NULL,
