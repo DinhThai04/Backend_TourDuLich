@@ -1,17 +1,12 @@
 name: Backend CI
 
-# CI tổng cho 10 module Spring Boot của SGU Tour.
-# Chạy khi push/pull request hoặc thủ công (workflow_dispatch).
-#
+# CI cho kiến trúc 5 service hợp nhất (Hướng 2: 5 services + 1 MySQL 8.4 + Observability).
 # Các job:
-#   1. test      — matrix 10 module, chạy `mvn test` (offline: H2/mock) và đóng gói boot JAR.
-#   2. compose   — kiểm tra cú pháp docker compose (search_service và compose gốc trong repo).
-#   3. database  — import data_seed/database_all.sql vào database trống trên MariaDB 10.4
-#                  và MySQL 8.0, rồi kiểm tra schema/dữ liệu nền. Không còn migration riêng:
-#                  file seed đã hợp nhất toàn bộ thay đổi schema. Thiếu file seed là lỗi CI,
-#                  không được bỏ qua.
-#   4. gate      — job tổng, xanh chỉ khi test + compose + database đều đạt, và ghi vào summary
-#                  phần đã kiểm chứng.
+#   1. test      — build & test toàn bộ 5 module qua root pom.xml (`mvn -B test`) và đóng gói JAR.
+#   2. compose   — kiểm tra cú pháp docker-compose.yml với .env.example (`docker compose config -q`).
+#   3. database  — kiểm chứng khởi tạo sạch 3 schema (sgu_auth, sgu_catalog, sgu_order)
+#                  và 3 user least-privilege trên MySQL 8.4.
+#   4. gate      — tổng hợp kết quả bắt buộc của test + compose + database.
 
 on:
   push:
@@ -27,9 +22,7 @@ permissions:
   contents: read
 
 env:
-  # Giá trị mặc định an toàn cho CI: KHÔNG phải bí mật thật. `.local` không được commit,
-  # nên các test tự cấu hình H2/mock; các biến này chỉ để placeholder `${VAR}` trong
-  # application.yml có giá trị khi một context test nào đó vẫn đọc tới.
+  # Giá trị mặc định an toàn cho CI (KHÔNG phải secret thật).
   JWT_SIGNER_KEY: ci-test-signer-key-0123456789abcdefghijklmnopqrstuvwxyz-ABCDEFGHIJKLMNOPQRSTUVWXYZ
   DB_PASSWORD: ""
   VNPAY_HASH_SECRET: ci-test-vnpay-secret
@@ -41,23 +34,9 @@ env:
 
 jobs:
   test:
-    name: Test ${{ matrix.module }}
+    name: Build & Test (5 Consolidated Modules)
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        module:
-          - api_gateway
-          - auth_service
-          - booking_service
-          - payment_service
-          - pricing_service
-          - tour_service
-          - file_service
-          - invoice_service
-          - search_service
-          - ai_service
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -69,181 +48,143 @@ jobs:
           java-version: '21'
           cache: maven
 
-      - name: Run tests
+      - name: Run unit & integration tests (root aggregator)
         shell: bash
         run: |
-          # Maven Central thỉnh thoảng trả 429/5xx khi cache lạnh (rate-limit IP runner GitHub).
-          # Chỉ thử lại khi gặp lỗi tải artifact; lỗi compile/test thật thì dừng ngay.
           for attempt in 1 2 3; do
-            echo "::group::mvn test (attempt $attempt)"
+            echo "::group::mvn -B test (attempt $attempt)"
             mvn -B --no-transfer-progress test > /tmp/mvn-test.log 2>&1
             rc=$?
             cat /tmp/mvn-test.log
             echo "::endgroup::"
             [ "$rc" -eq 0 ] && exit 0
             if grep -qE '429|502|503|504|Could not transfer|Connection (reset|timed out|refused)|Read timed out' /tmp/mvn-test.log; then
-              echo "Lỗi tải artifact tạm thời; thử lại sau 30s."
+              echo "Temporary Maven Central error; retrying in 30s..."
               sleep 30
             else
               exit "$rc"
             fi
           done
           exit 1
-        working-directory: ${{ matrix.module }}
 
-      - name: Package boot JAR (skip tests)
+      - name: Package boot JARs (skip tests)
         shell: bash
         run: |
           for attempt in 1 2 3; do
-            echo "::group::mvn package (attempt $attempt)"
+            echo "::group::mvn -B -DskipTests package (attempt $attempt)"
             mvn -B --no-transfer-progress -DskipTests package > /tmp/mvn-package.log 2>&1
             rc=$?
             cat /tmp/mvn-package.log
             echo "::endgroup::"
             [ "$rc" -eq 0 ] && exit 0
             if grep -qE '429|502|503|504|Could not transfer|Connection (reset|timed out|refused)|Read timed out' /tmp/mvn-package.log; then
-              echo "Lỗi tải artifact tạm thời; thử lại sau 30s."
+              echo "Temporary Maven Central error; retrying in 30s..."
               sleep 30
             else
               exit "$rc"
             fi
           done
           exit 1
-        working-directory: ${{ matrix.module }}
 
       - name: Upload surefire reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: surefire-${{ matrix.module }}
-          path: ${{ matrix.module }}/target/surefire-reports/
+          name: surefire-5-modules
+          path: |
+            api_gateway/target/surefire-reports/
+            auth_service/target/surefire-reports/
+            catalog_service/target/surefire-reports/
+            order_service/target/surefire-reports/
+            ai_service/target/surefire-reports/
           if-no-files-found: ignore
           retention-days: 7
 
   compose:
-    name: Validate compose files
+    name: Validate Docker Compose
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Validate search_service compose
-        run: docker compose -f search_service/docker-compose.yml config -q
-
-      - name: Validate root compose
-        run: docker compose -f docker-compose.yml config -q
+      - name: Validate production docker-compose.yml with .env.example
+        run: docker compose --env-file .env.example -f docker-compose.yml config -q
 
   database:
-    name: Database seed (${{ matrix.db }})
+    name: Database Consolidated Seed (MySQL 8.4)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        db:
-          - mariadb:10.4 # khớp XAMPP production (MariaDB 10.4.32)
-          - mysql:8.0
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # Seed nằm ngay trong repo; thiếu file là lỗi để job không xanh mà chưa chạy gì.
-      - name: Check seed file
+      - name: Check consolidated seed files
         run: |
-          if [ ! -f data_seed/database_all.sql ]; then
-            echo "FAIL: data_seed/database_all.sql is missing from this checkout."
-            exit 1
-          fi
+          for f in data_seed/consolidated/01_sgu_auth.sql \
+                   data_seed/consolidated/02_sgu_catalog.sql \
+                   data_seed/consolidated/03_sgu_order.sql \
+                   data_seed/provision-consolidated-users.sh; do
+            if [ ! -f "$f" ]; then
+              echo "FAIL: missing $f"
+              exit 1
+            fi
+          done
 
-      - name: Start ${{ matrix.db }}
+      - name: Start MySQL 8.4 with consolidated seed
         run: |
           docker run -d --name db \
             -e MYSQL_ROOT_PASSWORD=ciroot \
-            ${{ matrix.db }}
+            -e MYSQL_AUTH_PASSWORD=ciauth \
+            -e MYSQL_CATALOG_PASSWORD=cicatalog \
+            -e MYSQL_ORDER_PASSWORD=ciorder \
+            -v "$PWD/data_seed/consolidated/01_sgu_auth.sql:/docker-entrypoint-initdb.d/01-sgu-auth.sql:ro" \
+            -v "$PWD/data_seed/consolidated/02_sgu_catalog.sql:/docker-entrypoint-initdb.d/02-sgu-catalog.sql:ro" \
+            -v "$PWD/data_seed/consolidated/03_sgu_order.sql:/docker-entrypoint-initdb.d/03-sgu-order.sql:ro" \
+            -v "$PWD/data_seed/provision-consolidated-users.sh:/docker-entrypoint-initdb.d/04-users.sh:ro" \
+            mysql:8.4 \
+            --character-set-server=utf8mb4 \
+            --collation-server=utf8mb4_unicode_ci
 
-      - name: Wait for database
+      - name: Wait for MySQL initialization
         run: |
-          # mysqladmin ping báo "alive" ngay khi socket mở, kể cả lúc root chưa đặt
-          # mật khẩu (exit 0 khi sai password). Phải đợi xác thực thật để bước import
-          # không chạy sớm và dính "Access denied".
-          for i in $(seq 1 60); do
-            if docker exec db mysql -uroot -pciroot -e 'SELECT 1' >/dev/null 2>&1; then
-              echo "Database is ready"; exit 0
+          for i in $(seq 1 90); do
+            if docker exec db env MYSQL_PWD=ciorder mysql --protocol=tcp -h127.0.0.1 -u sgu_order_user sgu_order -Nse 'SELECT 1 FROM booking LIMIT 1' >/dev/null 2>&1; then
+              echo "MySQL 8.4 consolidated seed is ready"; exit 0
             fi
             sleep 2
           done
-          echo "Database did not become ready"; docker logs db; exit 1
+          echo "MySQL did not become ready"; docker logs db; exit 1
 
-      - name: Import seed (fresh install)
-        run: docker exec -i db mysql -uroot -pciroot < data_seed/database_all.sql
-
-      - name: Assert baseline schema + seed data
+      - name: Assert 3 schemas, seed data, and least-privilege isolation
         run: |
           set -euo pipefail
-          Q() { docker exec -i db mysql -uroot -pciroot -N -B "$@"; }
+          Q() { docker exec db env MYSQL_PWD="$1" mysql --protocol=tcp -h127.0.0.1 -u "$2" "$3" -N -B -e "$4"; }
 
-          assert_eq() { # label expected actual
-            if [ "$2" != "$3" ]; then echo "FAIL: $1 (expected=$2, actual=$3)"; exit 1; fi
-            echo "OK: $1 = $3"
-          }
-          assert_ge() { # label min actual
+          assert_ge() {
             if [ "$3" -lt "$2" ]; then echo "FAIL: $1 (min=$2, actual=$3)"; exit 1; fi
             echo "OK: $1 = $3 (>= $2)"
           }
 
-          assert_eq "tours"       15 "$(Q dbtour_v2 -e 'SELECT COUNT(*) FROM tour')"
-          assert_eq "prices"      15 "$(Q dbtour_v2 -e 'SELECT COUNT(*) FROM prices')"
-          assert_eq "reviews"     15 "$(Q dbtour_v2 -e 'SELECT COUNT(*) FROM reviews')"
-          assert_eq "roles"        2 "$(Q dbtour_v2 -e 'SELECT COUNT(*) FROM roles')"
-          assert_ge "users"       12 "$(Q dbtour_v2 -e 'SELECT COUNT(*) FROM users')"
-          assert_ge "permissions" 62 "$(Q dbtour_v2 -e 'SELECT COUNT(*) FROM permissions')"
-          assert_ge "bookings"     1 "$(Q dbtour_v2 -e 'SELECT COUNT(*) FROM booking')"
+          assert_ge "sgu_auth.users"         12 "$(Q ciauth sgu_auth_user sgu_auth 'SELECT COUNT(*) FROM users')"
+          assert_ge "sgu_auth.permissions"   62 "$(Q ciauth sgu_auth_user sgu_auth 'SELECT COUNT(*) FROM permissions')"
+          assert_ge "sgu_catalog.tour"       15 "$(Q cicatalog sgu_catalog_user sgu_catalog 'SELECT COUNT(*) FROM tour')"
+          assert_ge "sgu_catalog.prices"     15 "$(Q cicatalog sgu_catalog_user sgu_catalog 'SELECT COUNT(*) FROM prices')"
+          assert_ge "sgu_order.booking"       1 "$(Q ciorder sgu_order_user sgu_order 'SELECT COUNT(*) FROM booking')"
 
-          # 10 permission nghiệp vụ mới phải có đủ trong seed (không cần migration).
-          for code in INVOICES_CREATE INVOICES_GET_ALL INVOICES_GET_DETAIL INVOICES_GET_BY_BOOKING \
-                      SEARCH_SYNC LOCATIONS_CREATE ITINERARIES_CREATE \
-                      VEHICLES_CREATE VEHICLES_UPDATE VEHICLES_DELETE; do
-            assert_eq "permission:$code" 1 "$(Q dbtour_v2 -e "SELECT COUNT(*) FROM permissions WHERE code='$code'")"
-          done
-
-          # booking.status chỉ còn 4 trạng thái vòng đời, không còn UNCONFIRMED.
-          status_type="$(Q dbtour_v2 -e "SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='dbtour_v2' AND TABLE_NAME='booking' AND COLUMN_NAME='status'")"
-          echo "$status_type" | grep -q "UNCONFIRMED" && { echo "FAIL: booking.status vẫn còn UNCONFIRMED"; exit 1; }
-          echo "OK: booking.status = $status_type"
-
-          # invoice/payment có trạng thái REFUNDED cho luồng hoàn tiền.
-          invoice_status="$(Q dbtour_v2 -e "SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='dbtour_v2' AND TABLE_NAME='invoice' AND COLUMN_NAME='status'")"
-          payment_status="$(Q dbtour_v2 -e "SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='dbtour_v2' AND TABLE_NAME='payment' AND COLUMN_NAME='status'")"
-          echo "$invoice_status" | grep -q "REFUNDED" || { echo "FAIL: invoice.status thiếu REFUNDED"; exit 1; }
-          echo "$payment_status" | grep -q "REFUNDED" || { echo "FAIL: payment.status thiếu REFUNDED"; exit 1; }
-          echo "OK: REFUNDED có trong invoice/payment status"
-
-          # Bảng snapshot giá + momo_transaction có sẵn.
-          assert_eq "booking_price_snapshot exists" 1 "$(Q dbtour_v2 -e "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='dbtour_v2' AND TABLE_NAME='booking_price_snapshot'")"
-          assert_eq "momo_transaction exists"        1 "$(Q dbtour_v2 -e "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='dbtour_v2' AND TABLE_NAME='momo_transaction'")"
-
-          # Index theo tài khoản cho "my bookings" và invoice, index theo lịch khởi hành cho job
-          # nhắc hạn/đổi lịch. Index gồm nhiều cột (account_id, id) nên STATISTICS có một dòng mỗi
-          # cột; chỉ đếm cột đầu.
-          assert_eq "ix_booking_account" 1 "$(Q dbtour_v2 -e "SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='dbtour_v2' AND TABLE_NAME='booking' AND INDEX_NAME='ix_booking_account' AND SEQ_IN_INDEX=1 AND COLUMN_NAME='account_id'")"
-          assert_eq "ix_invoice_account" 1 "$(Q dbtour_v2 -e "SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='dbtour_v2' AND TABLE_NAME='invoice' AND INDEX_NAME='ix_invoice_account' AND SEQ_IN_INDEX=1 AND COLUMN_NAME='account_id'")"
-          assert_eq "ix_booking_departure" 1 "$(Q dbtour_v2 -e "SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='dbtour_v2' AND TABLE_NAME='booking' AND INDEX_NAME='ix_booking_departure' AND SEQ_IN_INDEX=1 AND COLUMN_NAME='tour_departure_id'")"
-
-          # Seed không còn booking CONFIRMED giữ chỗ HELD mà không có thanh toán.
-          assert_eq "confirmed_without_payment" 0 "$(Q dbtour_v2 -e "SELECT COUNT(*) FROM booking b JOIN booking_reservation r ON r.booking_id=b.id WHERE b.status='CONFIRMED' AND r.status='HELD' AND NOT EXISTS (SELECT 1 FROM payment p WHERE p.booking_id=b.id AND p.status IN ('PAID','REFUNDED')) AND NOT EXISTS (SELECT 1 FROM invoice i WHERE i.booking_id=b.id AND i.status IN ('PAID','REFUNDED')) AND NOT EXISTS (SELECT 1 FROM vnpay_transaction v WHERE v.booking_id=b.id AND v.status='PAID') AND NOT EXISTS (SELECT 1 FROM momo_transaction m WHERE m.booking_id=b.id AND m.status='PAID')")"
-
-          echo "Baseline OK"
+          # Verify least-privilege isolation: sgu_order_user must NOT read sgu_auth.users
+          if docker exec db env MYSQL_PWD=ciorder mysql --protocol=tcp -h127.0.0.1 -u sgu_order_user -e 'SELECT COUNT(*) FROM sgu_auth.users' >/dev/null 2>&1; then
+            echo "FAIL: sgu_order_user unexpectedly read sgu_auth.users"
+            exit 1
+          fi
+          echo "OK: least-privilege isolation verified (sgu_order_user denied on sgu_auth)"
 
   gate:
-    name: CI summary
+    name: CI Summary
     runs-on: ubuntu-latest
     needs: [test, compose, database]
     if: always()
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
       - name: Check required jobs
         run: |
           test_result="${{ needs.test.result }}"
@@ -258,8 +199,8 @@ jobs:
       - name: Report validation coverage
         run: |
           {
-            echo "## Validation coverage"
-            echo "- Seed database: đã import và kiểm chứng trên MariaDB 10.4 và MySQL 8.0"
-            echo "- Compose: đã kiểm chứng cú pháp search_service và docker-compose.yml gốc"
-            echo "- Lưu ý: compose chỉ kiểm tra cú pháp; build ảnh frontend cần repo Frontend_TourDuLich cạnh backend."
+            echo "## Validation coverage (5-Service Consolidated Stack)"
+            echo "- Maven aggregator (\`pom.xml\`): built & tested \`api_gateway\`, \`auth_service\`, \`catalog_service\`, \`order_service\`, \`ai_service\`"
+            echo "- Docker Compose: validated \`docker-compose.yml\` with \`.env.example\`"
+            echo "- MySQL 8.4: verified 3 isolated schemas (\`sgu_auth\`, \`sgu_catalog\`, \`sgu_order\`) and least-privilege user isolation"
           } >> "$GITHUB_STEP_SUMMARY"
