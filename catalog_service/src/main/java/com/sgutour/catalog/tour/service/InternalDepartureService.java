@@ -4,6 +4,7 @@ import com.sgutour.catalog.common.event.CatalogChangedEvent;
 import com.sgutour.catalog.tour.advice.AdviceLocations;
 import com.sgutour.catalog.tour.dto.internal.HoldSeatsRequest;
 import com.sgutour.catalog.tour.dto.internal.HoldSeatsResponse;
+import com.sgutour.catalog.tour.dto.internal.InternalDepartureBatchRequest;
 import com.sgutour.catalog.tour.dto.internal.InternalDepartureCapacityResponse;
 import com.sgutour.catalog.tour.dto.internal.ReleaseHoldResponse;
 import com.sgutour.catalog.tour.entity.TourDeparture;
@@ -22,13 +23,16 @@ import org.springframework.web.server.ResponseStatusException;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Service
 public class InternalDepartureService {
@@ -148,6 +152,98 @@ public class InternalDepartureService {
         payload.put("meeting_points", pickupOptions);
         if (!pickupOptions.isEmpty()) payload.put("meeting_point", pickupOptions.getFirst());
         return ResponseEntity.ok(payload);
+    }
+
+    @Transactional(readOnly = true)
+    public ResponseEntity<List<Map<String, Object>>> getDeparturesBatch(InternalDepartureBatchRequest request) {
+        if (request == null || request.departureIds() == null || request.departureIds().isEmpty()) {
+            return ResponseEntity.ok(List.of());
+        }
+        if (request.departureIds().size() > 100) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Tối đa 100 lịch khởi hành mỗi lần truy vấn batch.");
+        }
+        var uniqueIds = new LinkedHashSet<Integer>();
+        for (Integer id : request.departureIds()) {
+            if (id != null && id > 0) {
+                uniqueIds.add(id);
+            }
+        }
+        if (uniqueIds.isEmpty()) {
+            return ResponseEntity.ok(List.of());
+        }
+        List<Integer> orderedIds = new ArrayList<>(uniqueIds);
+        String placeholders = orderedIds.stream().map(ignored -> "?").collect(Collectors.joining(","));
+
+        Map<Integer, Map<String, Object>> byId = new LinkedHashMap<>();
+        jdbc.query("""
+                SELECT d.id, d.tour_id, t.tour_title, d.tour_code, d.departure_date, d.return_date,
+                       d.operational_status, d.capacity, d.available_seats,
+                       dest.city AS destination_city,
+                       COALESCE(d.operating_vehicle_id, t.vehicle_id) AS effective_vehicle_id,
+                       v.vehicle_type, v.capacity AS vehicle_capacity
+                FROM tour_departure d
+                JOIN tour t ON t.id = d.tour_id
+                LEFT JOIN location dest ON dest.id = t.destination_id
+                LEFT JOIN vehicles v ON v.id = COALESCE(d.operating_vehicle_id, t.vehicle_id)
+                WHERE d.id IN (%s)
+                """.formatted(placeholders), rs -> {
+            int depId = rs.getInt("id");
+            var row = new LinkedHashMap<String, Object>();
+            row.put("departureId", depId);
+            row.put("id", depId);
+            row.put("tourId", rs.getInt("tour_id"));
+            row.put("tourName", Objects.toString(rs.getString("tour_title"), ""));
+            row.put("tourCode", Objects.toString(rs.getString("tour_code"), ""));
+            var startTs = rs.getTimestamp("departure_date");
+            var endTs = rs.getTimestamp("return_date");
+            row.put("startAt", startTs == null ? null : startTs.toLocalDateTime().toString());
+            row.put("endAt", endTs == null ? null : endTs.toLocalDateTime().toString());
+            row.put("status", Objects.toString(rs.getString("operational_status"), "OPEN"));
+            Object capObj = rs.getObject("capacity");
+            row.put("capacity", capObj instanceof Number n ? n.intValue() : null);
+            Object availObj = rs.getObject("available_seats");
+            row.put("availableSeats", availObj instanceof Number n ? n.intValue() : null);
+            row.put("destinationCity", rs.getString("destination_city"));
+            row.put("vehicleId", rs.getString("effective_vehicle_id"));
+            row.put("vehicleType", rs.getString("vehicle_type"));
+            Object vCapObj = rs.getObject("vehicle_capacity");
+            row.put("vehicleCapacity", vCapObj instanceof Number n ? n.intValue() : null);
+            byId.put(depId, row);
+        }, orderedIds.toArray());
+
+        if (byId.isEmpty()) {
+            return ResponseEntity.ok(List.of());
+        }
+
+        List<Integer> foundIds = new ArrayList<>(byId.keySet());
+        var meetingPointsByDep = DepartureMeetingPoint.optionsByDepartureIds(jdbc, foundIds);
+
+        List<Map<String, Object>> result = new ArrayList<>(foundIds.size());
+        for (Integer id : orderedIds) {
+            Map<String, Object> row = byId.get(id);
+            if (row == null) continue;
+            List<Map<String, Object>> pickups = meetingPointsByDep.getOrDefault(id, List.of())
+                    .stream().map(this::batchPickupPayload).toList();
+            row.put("primaryMeetingPoint", pickups.isEmpty() ? null : pickups.getFirst());
+            row.put("meetingPoints", pickups);
+            result.add(row);
+        }
+        return ResponseEntity.ok(result);
+    }
+
+    private Map<String, Object> batchPickupPayload(DepartureMeetingPoint point) {
+        Map<String, Object> pickup = new LinkedHashMap<>();
+        String time = point.arrivalTime() == null ? null : point.arrivalTime().toString();
+        pickup.put("address", point.address());
+        pickup.put("landmark", point.landmark());
+        pickup.put("gatherTime", time);
+        pickup.put("arrivalTime", time);
+        pickup.put("mapsUrl", point.directionsUrl());
+        pickup.put("directionsUrl", point.directionsUrl());
+        pickup.put("revisionKey", point.revisionKey());
+        pickup.put("confirmationKey", point.confirmationKey());
+        return pickup;
     }
 
     private Map<String, Object> pickupPayload(DepartureMeetingPoint point) {

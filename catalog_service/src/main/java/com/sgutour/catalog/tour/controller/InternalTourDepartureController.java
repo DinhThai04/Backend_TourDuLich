@@ -2,6 +2,7 @@ package com.sgutour.catalog.tour.controller;
 
 import com.sgutour.catalog.tour.dto.internal.HoldSeatsRequest;
 import com.sgutour.catalog.tour.dto.internal.HoldSeatsResponse;
+import com.sgutour.catalog.tour.dto.internal.InternalDepartureBatchRequest;
 import com.sgutour.catalog.tour.dto.internal.InternalDepartureCapacityResponse;
 import com.sgutour.catalog.tour.dto.internal.ReleaseHoldResponse;
 import com.sgutour.catalog.tour.service.InternalDepartureService;
@@ -40,6 +41,12 @@ public class InternalTourDepartureController {
     @GetMapping("/{id}")
     public ResponseEntity<Map<String, Object>> getDeparture(@PathVariable Integer id) {
         return departures.getDeparture(id);
+    }
+
+    @PostMapping("/batch")
+    public ResponseEntity<List<Map<String, Object>>> getDeparturesBatch(
+            @RequestBody(required = false) InternalDepartureBatchRequest request) {
+        return departures.getDeparturesBatch(request);
     }
 
     @GetMapping("/{id}/itinerary")

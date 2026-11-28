@@ -401,7 +401,7 @@ public class TourDepartureService {
                         departureLabel(saved), "Cập nhật sức chứa lịch khởi hành", null, before, after);
             }
             if (departureOutbox != null) {
-                departureOutbox.enqueueUpdated(saved);
+                departureOutbox.enqueueUpdated(saved, "CAPACITY_UPDATED");
             }
             events.publishEvent(new CatalogChangedEvent("departure.updated:" + id));
             AfterCommit.run(() -> events.publishEvent(new TourDeparturesChangedEvent()),
@@ -427,7 +427,7 @@ public class TourDepartureService {
                         Map.of("operationalStatus", "DRAFT"), Map.of("operationalStatus", "OPEN"));
             }
             if (departureOutbox != null) {
-                departureOutbox.enqueueUpdated(saved);
+                departureOutbox.enqueueUpdated(saved, "OPENED");
             }
             events.publishEvent(new CatalogChangedEvent("departure.opened:" + id));
             AfterCommit.run(() -> events.publishEvent(new TourDeparturesChangedEvent()),
@@ -467,7 +467,7 @@ public class TourDepartureService {
                         null, before, after);
             }
             if (departureOutbox != null) {
-                departureOutbox.enqueueUpdated(saved);
+                departureOutbox.enqueueVehicleUpdated(saved, previous);
             }
             return toResponse(saved);
         });

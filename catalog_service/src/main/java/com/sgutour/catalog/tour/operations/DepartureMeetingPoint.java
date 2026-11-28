@@ -88,6 +88,33 @@ public record DepartureMeetingPoint(
         return result;
     }
 
+    public static Map<Integer, List<DepartureMeetingPoint>> optionsByDepartureIds(JdbcTemplate jdbc, List<Integer> departureIds) {
+        var result = new LinkedHashMap<Integer, List<DepartureMeetingPoint>>();
+        if (departureIds == null || departureIds.isEmpty()) {
+            return result;
+        }
+        String placeholders = departureIds.stream().map(ignored -> "?").collect(Collectors.joining(","));
+        Object[] args = departureIds.toArray();
+        jdbc.query("SELECT departure_id,address,landmark,arrival_time,directions_url,revision_key " +
+                "FROM departure_meeting_point WHERE departure_id IN (" + placeholders + ")", rs -> {
+            int departureId = rs.getInt("departure_id");
+            result.computeIfAbsent(departureId, ignored -> new ArrayList<>())
+                    .add(new DepartureMeetingPoint(rs.getString("address"), rs.getString("landmark"),
+                            readTime(rs.getString("arrival_time")), rs.getString("directions_url"),
+                            rs.getString("revision_key")));
+        }, args);
+        jdbc.query("SELECT departure_id,address,landmark,arrival_time,directions_url,revision_key " +
+                "FROM departure_extra_meeting_point WHERE departure_id IN (" + placeholders + ") " +
+                "ORDER BY departure_id, stop_order", rs -> {
+            int departureId = rs.getInt("departure_id");
+            result.computeIfAbsent(departureId, ignored -> new ArrayList<>())
+                    .add(new DepartureMeetingPoint(rs.getString("address"), rs.getString("landmark"),
+                            readTime(rs.getString("arrival_time")), rs.getString("directions_url"),
+                            rs.getString("revision_key")));
+        }, args);
+        return result;
+    }
+
     public static void requireValidPickup(JdbcTemplate jdbc, int departureId) {
         if (options(jdbc, departureId).stream().noneMatch(point ->
                 point.address() != null && !point.address().isBlank() && point.arrivalTime() != null)) {

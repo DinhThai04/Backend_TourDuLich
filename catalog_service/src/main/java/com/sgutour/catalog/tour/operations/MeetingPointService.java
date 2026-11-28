@@ -38,6 +38,7 @@ public class MeetingPointService {
         this(jdbc, audit, null, null);
     }
 
+    @Autowired
     public MeetingPointService(JdbcTemplate jdbc, OperationAudit audit, CatalogAdminAuditEvents adminAudit,
                                PlatformTransactionManager transactionManager) {
         this.jdbc = jdbc;
@@ -201,8 +202,8 @@ public class MeetingPointService {
                     Map.of("meetingPoints", after.stream().map(MeetingPointService::auditPoint).toList()));
         }
         if (departureOutbox != null) {
-            departureOutbox.enqueueUpdated(id, dep.tourId(), dep.tourCode(), dep.status(),
-                    dep.capacity(), dep.availableSeats());
+            departureOutbox.enqueueMeetingPointsUpdated(id, dep.tourId(), dep.tourCode(), dep.status(),
+                    dep.capacity(), dep.availableSeats(), after);
         }
         return after;
     }
