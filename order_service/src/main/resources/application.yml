@@ -1,0 +1,159 @@
+server:
+  port: ${ORDER_PORT:8081}
+
+spring:
+  application:
+    name: order-service
+  datasource:
+    url: ${DB_URL:jdbc:mysql://localhost:3306/sgu_order}
+    username: ${DB_USERNAME:sgu_order_user}
+    password: ${DB_PASSWORD}
+    hikari:
+      maximum-pool-size: ${DB_POOL_MAX:10}
+      minimum-idle: ${DB_POOL_MIN:2}
+      connection-timeout: ${DB_POOL_TIMEOUT_MS:10000}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: none
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${SPRING_DATA_REDIS_PASSWORD:}
+      timeout: 5000
+      database: 0
+      client-type: lettuce
+  rabbitmq:
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    template:
+      mandatory: true
+    listener:
+      simple:
+        default-requeue-rejected: false
+        retry:
+          enabled: true
+          max-attempts: 6
+          initial-interval: 2000
+          multiplier: 2
+          max-interval: 30000
+  cloud:
+    openfeign:
+      client:
+        config:
+          default:
+            connectTimeout: 2000
+            readTimeout: 4000
+  mail:
+    host: ${MAIL_SMTP_HOST:smtp.gmail.com}
+    port: ${MAIL_SMTP_PORT:587}
+    username: ${MAIL_SMTP_USERNAME:}
+    password: ${MAIL_SMTP_PASSWORD:}
+    default-encoding: UTF-8
+    properties:
+      "[mail.smtp.auth]": ${MAIL_SMTP_AUTH:true}
+      "[mail.smtp.starttls.enable]": ${MAIL_SMTP_STARTTLS:true}
+      "[mail.smtp.starttls.required]": ${MAIL_SMTP_STARTTLS:true}
+      "[mail.smtp.ssl.checkserveridentity]": true
+      "[mail.smtp.connectiontimeout]": 5000
+      "[mail.smtp.timeout]": 10000
+      "[mail.smtp.writetimeout]": 10000
+
+jwt:
+  signerKey: ${JWT_SIGNER_KEY}
+
+app:
+  auth:
+    base-url: ${APP_SERVICES_AUTH_BASE_URL:http://auth-service:8080/auth}
+    internal:
+      internal-key: ${AUTH_INTERNAL_KEY}
+  booking:
+    internal:
+      internal-key: ${BOOKING_INTERNAL_KEY}
+      ticket-mail-key: ${NOTIFICATION_INTERNAL_KEY}
+  payment:
+    internal:
+      internal-key: ${PAYMENT_INTERNAL_KEY}
+  invoice:
+    internal:
+      internal-key: ${INVOICE_INTERNAL_KEY}
+  notification:
+    internal-key: ${NOTIFICATION_INTERNAL_KEY}
+  reporting:
+    internal-key: ${REPORTING_INTERNAL_KEY}
+  ticket:
+    qr-secret: ${TICKET_QR_SECRET:sgu-tour-dev-ticket-qr-secret-key-32b}
+  services:
+    auth-base-url: ${app.auth.base-url}
+    tour-base-url: ${APP_SERVICES_TOUR_BASE_URL:http://catalog-service:8082/tour}
+    pricing-base-url: ${APP_SERVICES_PRICING_BASE_URL:http://catalog-service:8082/pricing}
+    booking-base-url: http://127.0.0.1:${server.port}/booking
+    payment-base-url: http://127.0.0.1:${server.port}/payment
+    invoice-base-url: http://127.0.0.1:${server.port}/invoice
+    notification-base-url: http://127.0.0.1:${server.port}/notification
+  operations:
+    reporting-enabled: ${REPORTING_ENABLED:true}
+    reporting-base-url: http://127.0.0.1:${server.port}/reporting
+    reporting-internal-key: ${app.reporting.internal-key}
+  mail:
+    enabled: ${MAIL_ENABLED:false}
+    internal-api-key: ${MAIL_INTERNAL_API_KEY:}
+    test-mode: ${MAIL_TEST_MODE:true}
+    test-recipient: ${MAIL_TEST_RECIPIENT:no-reply@sgu-tour.example}
+    from: ${MAIL_FROM:no-reply@sgu-tour.example}
+    brand: ${MAIL_BRAND:SGU Tour}
+    frontend-base-url: ${MAIL_FRONTEND_BASE_URL:http://localhost:5173}
+    batch-size: ${MAIL_BATCH_SIZE:10}
+    max-attempts: ${MAIL_MAX_ATTEMPTS:3}
+    lease: 2m
+    poll-delay-ms: ${MAIL_POLL_DELAY_MS:5000}
+
+vnpay:
+  secret-key: ${VNPAY_HASH_SECRET}
+  tmn-code: ${VNPAY_TMN_CODE}
+  return-url: ${VNPAY_RETURN_URL:http://localhost:5173/payment/vnpay/callback}
+  pay-url: ${VNPAY_PAY_URL:https://sandbox.vnpayment.vn/paymentv2/vpcpay.html}
+
+momo:
+  partner-code: ${MOMO_PARTNER_CODE:}
+  access-key: ${MOMO_ACCESS_KEY:}
+  secret-key: ${MOMO_SECRET_KEY:}
+  pay-url: ${MOMO_PAY_URL:https://test-payment.momo.vn/v2/gateway/api/create}
+  return-url: ${MOMO_RETURN_URL:http://localhost:5173/payment/momo/callback}
+  ipn-url: ${MOMO_IPN_URL:http://localhost:${server.port}/payment/momo/ipn}
+
+order:
+  reminders:
+    scheduler-enabled: ${ORDER_REMINDERS_SCHEDULER_ENABLED:true}
+    interval-ms: ${ORDER_REMINDERS_INTERVAL_MS:300000}
+    initial-delay-ms: ${ORDER_REMINDERS_INITIAL_DELAY_MS:60000}
+    batch-size: ${ORDER_REMINDERS_BATCH_SIZE:100}
+
+app-shedlock:
+  redis-enabled: ${SHEDLOCK_REDIS_ENABLED:false}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
+  endpoint:
+    health:
+      show-details: when-authorized
+      probes:
+        enabled: true
+  health:
+    mail:
+      enabled: false
+    redis:
+      enabled: ${REDIS_HEALTH_ENABLED:false}
+  metrics:
+    tags:
+      application: ${spring.application.name}
+  tracing:
+    sampling:
+      probability: ${TRACING_SAMPLING_PROBABILITY:0}
+  zipkin:
+    tracing:
+      endpoint: ${ZIPKIN_ENDPOINT:http://zipkin:9411/api/v2/spans}
