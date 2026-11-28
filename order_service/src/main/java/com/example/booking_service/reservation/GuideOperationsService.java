@@ -19,12 +19,13 @@ import java.util.Map;
 
 @Service
 public class GuideOperationsService {
-    public record ScheduleItem(int departureId, int guideId, String guideCode, String guideName,
+    public record ScheduleItem(int departureId, Integer guideId, Integer guideAccountId,
+                               String guideCode, String guideName,
                                Integer tourId, String tourCode, String tourName,
                                LocalDateTime startAt, LocalDateTime endAt,
                                String assignmentStatus, String phase) {}
 
-    public record GuideStatsItem(int guideId, String guideCode, String guideName,
+    public record GuideStatsItem(int guideId, int guideAccountId, String guideCode, String guideName,
                                  int totalAssigned, int acknowledgedCount, int declinedCount,
                                  int completedCount, int incidentCount, int reportSubmittedCount) {}
 
@@ -51,7 +52,6 @@ public class GuideOperationsService {
                        m.completed_at, m.actual_departure_at
                 FROM departure_guide_assignment a
                 LEFT JOIN departure_manifest m ON m.departure_id = a.departure_id
-                WHERE COALESCE(a.status, 'ASSIGNED') <> 'DECLINED'
                 ORDER BY a.departure_id DESC
                 """, (rs, idx) -> new Row(
                 rs.getInt("departure_id"),
@@ -59,31 +59,29 @@ public class GuideOperationsService {
                 rs.getString("status"),
                 rs.getObject("completed_at", LocalDateTime.class),
                 rs.getObject("actual_departure_at", LocalDateTime.class)));
-        if (rows.isEmpty()) return List.of();
 
         var depIds = rows.stream().map(Row::departureId).distinct().toList();
         var guideIds = rows.stream().map(Row::guideId).distinct().toList();
-        var depMap = fetchDeparturesBatch(depIds);
-        var guideMap = fetchGuidesBatch(guideIds);
+        var depMap = depIds.isEmpty() ? Map.<Integer, Map<String, Object>>of() : fetchDeparturesBatch(depIds);
+        var guideMap = guideIds.isEmpty() ? Map.<Integer, Map<String, Object>>of() : fetchGuidesBatch(guideIds);
 
         LocalDateTime now = LocalDateTime.now(clock);
         var result = new ArrayList<ScheduleItem>();
+        var seenDepartures = new java.util.HashSet<Integer>();
         for (var row : rows) {
+            seenDepartures.add(row.departureId());
             var dep = depMap.get(row.departureId());
             if (dep == null) continue;
-            LocalDateTime start = parseDate(dep, "startAt", "departureDate", "departure_date");
-            LocalDateTime end = parseDate(dep, "endAt", "returnDate", "return_date");
-            if (start != null) {
-                if (from != null && end != null && end.toLocalDate().isBefore(from)) continue;
-                if (from != null && end == null && start.toLocalDate().isBefore(from)) continue;
-                if (to != null && start.toLocalDate().isAfter(to)) continue;
-            }
+            LocalDateTime start = parseDate(dep, "startAt", "departureDate", "departure_date", "departure");
+            LocalDateTime end = parseDate(dep, "endAt", "returnDate", "return_date", "returns");
+            if (!matchesRange(start, end, from, to)) continue;
             var guide = guideMap.getOrDefault(row.guideId(), Map.of());
             String opStatus = firstStr(dep, "status", "operationalStatus", "operational_status");
             String phase = computePhase(start, end, opStatus, row.completedAt(), row.actualDepartureAt(), now);
             Integer tourId = dep.get("tourId") instanceof Number n ? n.intValue() : null;
             result.add(new ScheduleItem(
                     row.departureId(),
+                    row.guideId(),
                     row.guideId(),
                     firstStr(guide, "guideCode"),
                     firstStr(guide, "fullName", "name"),
@@ -95,7 +93,55 @@ public class GuideOperationsService {
                     row.status(),
                     phase));
         }
+
+        // Also include unassigned open departures in [from, to] so dispatchers can assign guides directly
+        try {
+            var allDeps = tours.reportDepartures();
+            if (allDeps != null) {
+                for (var dep : allDeps) {
+                    Object rawId = dep.get("id") != null ? dep.get("id") : dep.get("departureId");
+                    if (!(rawId instanceof Number n)) continue;
+                    int depId = n.intValue();
+                    if (seenDepartures.contains(depId)) continue;
+                    String opStatus = firstStr(dep, "operationalStatus", "operational_status", "status");
+                    if (!"OPEN".equals(opStatus) && !"REPLACEMENT_ONLY".equals(opStatus)) continue;
+                    LocalDateTime start = parseDate(dep, "departure", "startAt", "departureDate", "departure_date");
+                    LocalDateTime end = parseDate(dep, "returnDate", "endAt", "return_date", "returns");
+                    if (!matchesRange(start, end, from, to)) continue;
+                    Integer tourId = dep.get("tourId") instanceof Number tid ? tid.intValue() : null;
+                    String phase = computePhase(start, end, opStatus, null, null, now);
+                    result.add(new ScheduleItem(
+                            depId,
+                            null,
+                            null,
+                            null,
+                            null,
+                            tourId,
+                            firstStr(dep, "code", "tourCode"),
+                            firstStr(dep, "title", "tourName"),
+                            start,
+                            end,
+                            null,
+                            phase));
+                }
+            }
+        } catch (FeignException ignored) { }
+
+        result.sort((a, b) -> {
+            if (a.startAt() == null && b.startAt() == null) return Integer.compare(b.departureId(), a.departureId());
+            if (a.startAt() == null) return 1;
+            if (b.startAt() == null) return -1;
+            return a.startAt().compareTo(b.startAt());
+        });
         return result;
+    }
+
+    private static boolean matchesRange(LocalDateTime start, LocalDateTime end, LocalDate from, LocalDate to) {
+        if (start == null) return true;
+        if (from != null && end != null && end.toLocalDate().isBefore(from)) return false;
+        if (from != null && end == null && start.toLocalDate().isBefore(from)) return false;
+        if (to != null && start.toLocalDate().isAfter(to)) return false;
+        return true;
     }
 
     public List<GuideStatsItem> stats(LocalDate from, LocalDate to) {
@@ -152,6 +198,7 @@ public class GuideOperationsService {
             var acc = entry.getValue();
             var g = guideMap.getOrDefault(gid, Map.of());
             result.add(new GuideStatsItem(
+                    gid,
                     gid,
                     firstStr(g, "guideCode"),
                     firstStr(g, "fullName", "name"),
