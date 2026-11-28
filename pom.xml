@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>com.sgutour</groupId>
+    <artifactId>sgu-tour-backend</artifactId>
+    <version>0.0.1-SNAPSHOT</version>
+    <packaging>pom</packaging>
+
+    <name>SGU Tour Backend</name>
+    <description>Multi-module Maven aggregator for the 5 consolidated SGU Tour microservices</description>
+
+    <modules>
+        <module>api_gateway</module>
+        <module>auth_service</module>
+        <module>catalog_service</module>
+        <module>order_service</module>
+        <module>ai_service</module>
+    </modules>
+</project>

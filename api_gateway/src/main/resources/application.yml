@@ -83,57 +83,64 @@ spring:
           filters:
             - StripPrefix=2
         - id: admin-audit-logs
-          uri: ${BOOKING_BASE_URL:http://booking-service:8081}
+          uri: ${BOOKING_BASE_URL:${ORDER_BASE_URL:http://order-service:8081}}
           predicates:
             - Path=${app.api-prefix}/admin/audit-logs,${app.api-prefix}/admin/audit-logs/{id}
           filters:
             - StripPrefix=3
             - PrefixPath=/booking/admin
+        - id: operations-service
+          uri: ${BOOKING_BASE_URL:${ORDER_BASE_URL:http://order-service:8081}}
+          predicates:
+            - Path=${app.api-prefix}/operations/**
+          filters:
+            - StripPrefix=2
+            - PrefixPath=/booking
         - id: booking-service
-          uri: ${BOOKING_BASE_URL:http://booking-service:8081}
+          uri: ${BOOKING_BASE_URL:${ORDER_BASE_URL:http://order-service:8081}}
           predicates:
             - Path=${app.api-prefix}/booking/**
           filters:
             - StripPrefix=2
         - id: payment-service
-          uri: ${PAYMENT_BASE_URL:http://payment-service:8083}
+          uri: ${PAYMENT_BASE_URL:${ORDER_BASE_URL:http://order-service:8081}}
           predicates:
             - Path=${app.api-prefix}/payment/**
           filters:
             - StripPrefix=2
         - id: pricing-service
-          uri: ${PRICING_BASE_URL:http://pricing-service:8084}
+          uri: ${PRICING_BASE_URL:${CATALOG_BASE_URL:http://catalog-service:8082}}
           predicates:
             - Path=${app.api-prefix}/pricing/**
           filters:
             - StripPrefix=2
         - id: confirm-departure
-          uri: ${BOOKING_BASE_URL:http://booking-service:8081}
+          uri: ${BOOKING_BASE_URL:${ORDER_BASE_URL:http://order-service:8081}}
           predicates:
             - Path=${app.api-prefix}/tour/departures/{id}/confirm-departure
             - Method=POST
           filters:
             - SetPath=/booking/operations/departures/{id}/confirm-departure
         - id: tour-service
-          uri: ${TOUR_BASE_URL:http://tour-service:8086}
+          uri: ${TOUR_BASE_URL:${CATALOG_BASE_URL:http://catalog-service:8082}}
           predicates:
             - Path=${app.api-prefix}/tour/**
           filters:
             - StripPrefix=2
         - id: file-service
-          uri: ${FILE_BASE_URL:http://file-service:8087}
+          uri: ${FILE_BASE_URL:${CATALOG_BASE_URL:http://catalog-service:8082}}
           predicates:
             - Path=${app.api-prefix}/file/**
           filters:
             - StripPrefix=2
         - id: invoice-service
-          uri: ${INVOICE_BASE_URL:http://invoice-service:8090}
+          uri: ${INVOICE_BASE_URL:${ORDER_BASE_URL:http://order-service:8081}}
           predicates:
             - Path=${app.api-prefix}/invoice/**
           filters:
             - StripPrefix=2
         - id: search-service
-          uri: ${SEARCH_BASE_URL:http://search-service:8089}
+          uri: ${SEARCH_BASE_URL:${CATALOG_BASE_URL:http://catalog-service:8082}}
           predicates:
             - Path=${app.api-prefix}/search/**
           metadata:
@@ -141,3 +148,23 @@ spring:
             response-timeout: 6000
           filters:
             - StripPrefix=2
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
+  endpoint:
+    health:
+      show-details: when-authorized
+      probes:
+        enabled: true
+  metrics:
+    tags:
+      application: ${spring.application.name}
+  tracing:
+    sampling:
+      probability: ${TRACING_SAMPLING_PROBABILITY:1.0}
+  zipkin:
+    tracing:
+      endpoint: ${ZIPKIN_ENDPOINT:http://zipkin:9411/api/v2/spans}

@@ -8,7 +8,7 @@ import org.springframework.web.bind.annotation.*;
 import java.util.Map;
 import java.util.UUID;
 
-@FeignClient(name = "file-service-internal", url = "${app.services.file-base-url:http://localhost:8087}", configuration = FileInternalFeignConfiguration.class)
+@FeignClient(name = "file-service-internal", url = "${app.services.file-base-url:http://catalog-service:8082}", configuration = FileInternalFeignConfiguration.class)
 public interface FileInternalClient {
 
     @PostMapping(value = "/file/internal/file/files/lock-avatar/{ownerId}", consumes = MediaType.APPLICATION_JSON_VALUE)

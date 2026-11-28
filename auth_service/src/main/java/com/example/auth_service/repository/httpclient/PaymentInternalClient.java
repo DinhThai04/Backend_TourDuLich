@@ -6,7 +6,7 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.Map;
 
-@FeignClient(name = "payment-service-internal", url = "${app.services.payment-base-url:http://localhost:8083/payment}", configuration = PaymentFeignConfiguration.class)
+@FeignClient(name = "payment-service-internal", url = "${app.services.payment-base-url:http://order-service:8081/payment}", configuration = PaymentFeignConfiguration.class)
 public interface PaymentInternalClient {
 
     @GetMapping("/internal/payment/reconciliation/open-count/{accountId}")

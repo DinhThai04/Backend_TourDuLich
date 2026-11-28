@@ -11,7 +11,7 @@ import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.http.MediaType;
 
-@FeignClient(name = "file-service", url = "${app.services.file-base-url:http://localhost:8087}", configuration = {
+@FeignClient(name = "file-service", url = "${app.services.file-base-url:http://catalog-service:8082}", configuration = {
         AuthenticationRequestInterceptor.class,
         FeignConfiguration.class
 })

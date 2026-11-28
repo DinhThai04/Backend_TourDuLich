@@ -24,7 +24,7 @@ public class AdminAuditOutboxPublisher {
 
     @org.springframework.beans.factory.annotation.Value("${REPORTING_INTERNAL_KEY:}")
     private String reportingKey;
-    @org.springframework.beans.factory.annotation.Value("${REPORTING_BASE_URL:http://reporting-service:8092/reporting}")
+    @org.springframework.beans.factory.annotation.Value("${app.services.reporting-base-url:${REPORTING_BASE_URL:http://order-service:8081/reporting}}")
     private String reportingUrl;
     private final org.springframework.web.client.RestClient reporting = reportingClient();
 
