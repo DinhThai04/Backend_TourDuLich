@@ -24,7 +24,9 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-@DataJpaTest
+@org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase(
+        replace = org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase.Replace.NONE)
+@DataJpaTest(properties = "spring.datasource.url=jdbc:h2:mem:CatalogBookingEventProcessorTest;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE")
 class CatalogBookingEventProcessorTest {
 
     @Autowired
@@ -70,7 +72,7 @@ class CatalogBookingEventProcessorTest {
         var message = new Message(body.getBytes(StandardCharsets.UTF_8), props);
 
         when(internalDepartureService.releaseHold(15, 3, 88))
-                .thenReturn(ResponseEntity.ok(new ReleaseHoldResponse(15, 3, 18, "OK")));
+                .thenReturn(ResponseEntity.ok(ReleaseHoldResponse.builder().departureId(15).seatsReleased(3).availableSeatsAfterRelease((short) 18).success(true).message("OK").build()));
 
         assertTrue(processor.process(message));
         assertFalse(processor.process(message));

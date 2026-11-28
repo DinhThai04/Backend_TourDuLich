@@ -23,7 +23,9 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-@DataJpaTest
+@org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase(
+        replace = org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase.Replace.NONE)
+@DataJpaTest(properties = "spring.datasource.url=jdbc:h2:mem:AvatarCleanupTest;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE")
 class AvatarCleanupTest {
 
     @Autowired
@@ -34,6 +36,8 @@ class AvatarCleanupTest {
 
     @Autowired
     JdbcTemplate jdbc;
+    @Autowired
+    jakarta.persistence.EntityManager entities;
 
     @Autowired
     TransactionTemplate tx;
@@ -71,6 +75,7 @@ class AvatarCleanupTest {
 
         service.cleanupReferences("7");
 
+        entities.clear();
         assertTrue(fileMgmtRepository.findByAvatarOwnerId("7").isEmpty());
         FileMgmt reloaded = fileMgmtRepository.findById(avatar.getId()).orElseThrow();
         assertNull(reloaded.getAvatarOwnerId());

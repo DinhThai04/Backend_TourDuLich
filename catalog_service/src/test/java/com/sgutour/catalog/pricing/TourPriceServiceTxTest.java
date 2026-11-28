@@ -37,7 +37,7 @@ class TourPriceServiceTxTest {
         ApplicationEventPublisher publisher = mock(ApplicationEventPublisher.class);
 
         when(txManager.getTransaction(any(TransactionDefinition.class))).thenReturn(new SimpleTransactionStatus());
-        var actor = new CatalogAdminAuditEvents.Actor("99", "admin", "SUPER_ADMIN");
+        var actor = new CatalogAdminAuditEvents.Actor(99L, "admin", "SUPER_ADMIN", true);
         when(adminAudit.currentActor()).thenReturn(actor);
 
         TourPrice existing = TourPrice.builder()

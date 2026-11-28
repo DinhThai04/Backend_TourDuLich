@@ -34,7 +34,7 @@ class TourWriteAuthorizationTest {
 
     @RestController
     static class TestApi {
-        @GetMapping("/tours")
+        @GetMapping("/tours/list")
         String read() { return "ok"; }
 
         @PostMapping("/tours")
@@ -72,6 +72,6 @@ class TourWriteAuthorizationTest {
 
     @Test
     void publicReadRemainsAvailable() throws Exception {
-        mvc.perform(get("/tour/tours")).andExpect(status().isOk());
+        mvc.perform(get("/tour/tours/list")).andExpect(status().isOk());
     }
 }

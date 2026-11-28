@@ -89,10 +89,10 @@ public class CatalogAdminAuditEvents {
         event.put("before", before);
         event.put("after", after);
         jdbc.update("""
-                INSERT INTO """ + table + """
+                INSERT INTO %s
                 (event_id,event_type,aggregate_type,aggregate_id,
                     aggregate_version,payload,status,attempts,available_at,created_at)
                 VALUES (?,'admin.audit.v1',?,?,1,?,'PENDING',0,CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6))
-                """, id, targetType, String.valueOf(targetId), mapper.valueToTree(event).toString());
+                """.formatted(table), id, targetType, String.valueOf(targetId), mapper.valueToTree(event).toString());
     }
 }

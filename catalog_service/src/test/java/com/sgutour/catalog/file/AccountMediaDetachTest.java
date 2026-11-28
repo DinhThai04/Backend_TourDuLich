@@ -24,7 +24,9 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-@DataJpaTest
+@org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase(
+        replace = org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase.Replace.NONE)
+@DataJpaTest(properties = "spring.datasource.url=jdbc:h2:mem:AccountMediaDetachTest;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE")
 class AccountMediaDetachTest {
 
     @Autowired
@@ -35,6 +37,8 @@ class AccountMediaDetachTest {
 
     @Autowired
     JdbcTemplate jdbc;
+    @Autowired
+    jakarta.persistence.EntityManager entities;
 
     @Autowired
     TransactionTemplate tx;
@@ -84,6 +88,7 @@ class AccountMediaDetachTest {
         service.detachAccountMedia("42", eventId);
         service.detachAccountMedia("42", eventId);
 
+        entities.clear();
         assertTrue(fileMgmtRepository.findByAvatarOwnerId("42").isEmpty());
         FileMgmt reloaded = fileMgmtRepository.findById(avatar.getId()).orElseThrow();
         assertNull(reloaded.getAvatarOwnerId());

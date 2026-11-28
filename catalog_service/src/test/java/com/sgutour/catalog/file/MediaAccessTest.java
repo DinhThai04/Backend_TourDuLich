@@ -33,6 +33,7 @@ import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -64,14 +65,12 @@ class MediaAccessTest {
     CustomJwtDecoder decoder;
 
     @Test
-    void publicTourAndLocationReadsAndDownloadRemainAccessible() throws Exception {
-        when(fileService.getTourImages("1")).thenReturn(List.of());
-        when(fileService.getAllImagesOfLocation(1)).thenReturn(List.of());
+    void publicTourReadsAndDownloadRemainAccessible() throws Exception {
+        when(fileService.getTourMedia(List.of("1"))).thenReturn(List.of());
         when(downloadThrottle.reserve(any())).thenReturn(0L);
         when(fileService.download("abc")).thenReturn(new FileData("image/webp", new ByteArrayResource(new byte[]{1})));
 
-        mvc.perform(get("/file/media/tours/1")).andExpect(status().isOk());
-        mvc.perform(get("/file/media/location/1")).andExpect(status().isOk());
+        mvc.perform(get("/file/media/tours").param("tourIds","1")).andExpect(status().isOk());
         mvc.perform(get("/file/media/download/abc")).andExpect(status().isOk());
     }
 
@@ -79,10 +78,10 @@ class MediaAccessTest {
     void avatarUploadRequiresSameOwnerAndCustomerCannotEditTourGallery() throws Exception {
         var file = new MockMultipartFile("file", "a.png", "image/png", new byte[]{1});
 
-        mvc.perform(multipart("/file/media/upload/avatar").file(file).param("ownerId", "99"))
+        mvc.perform(multipart("/file/media/uploadAvt/99").file(file))
                 .andExpect(status().isUnauthorized());
 
-        mvc.perform(multipart("/file/media/upload/avatar").file(file).param("ownerId", "99")
+        mvc.perform(multipart("/file/media/uploadAvt/99").file(file)
                         .with(jwt().jwt(j -> j.subject("42"))))
                 .andExpect(status().isForbidden());
 
@@ -90,6 +89,31 @@ class MediaAccessTest {
         mvc.perform(multipart("/file/media/tour/1/edit").file(changes)
                         .with(jwt().jwt(j -> j.subject("42"))))
                 .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void internalGalleryDetachRequiresTheLegacyKeyAndEventId() throws Exception {
+        String path = "/file/internal/file/files/detach-tour-gallery/123";
+        String key = "test-file-internal-key-012345678901234567890123456789";
+        mvc.perform(delete(path).header("X-Event-Id", "event-123"))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(delete(path).header("X-Internal-File-Key", key))
+                .andExpect(status().isBadRequest());
+        mvc.perform(delete(path).header("X-Internal-File-Key", key).header("X-Event-Id", "event-123"))
+                .andExpect(status().isNoContent());
+        org.mockito.Mockito.verify(fileService).detachTourGallery("123", "event-123");
+    }
+
+    @Test
+    void internalGalleryInitialUploadPreservesTheProofAndMultipartContract() throws Exception {
+        var file = new MockMultipartFile("files", "new.png", "image/png", new byte[]{1});
+        when(fileService.uploadImageTour(eq("7"), any())).thenReturn(List.of());
+        mvc.perform(multipart("/file/media/tour/7/initial").file(file)
+                        .header("X-Tour-Gallery-Proof", "initial-proof")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("PERM:TOURS_CREATE"))))
+                .andExpect(status().isOk());
+        org.mockito.Mockito.verify(galleryAuthorization).require("initial", "7", "initial-proof");
+        org.mockito.Mockito.verify(fileService).uploadImageTour("7", List.of(file));
     }
 
     @Test

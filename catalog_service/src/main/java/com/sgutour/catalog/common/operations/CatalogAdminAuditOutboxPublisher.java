@@ -73,13 +73,13 @@ public class CatalogAdminAuditOutboxPublisher {
     void publishFromTable(String table) {
         List<Map<String, Object>> candidates = jdbc.queryForList("""
                 SELECT id, event_id, aggregate_type, aggregate_id, payload, status
-                FROM """ + table + """
+                FROM %s
                 WHERE event_type = 'admin.audit.v1'
                   AND status IN ('PENDING', 'PROCESSING')
                   AND available_at <= CURRENT_TIMESTAMP(6)
                 ORDER BY id
                 LIMIT ?
-                """, BATCH_SIZE);
+                """.formatted(table), BATCH_SIZE);
 
         candidates.forEach(row -> deliverIfClaimed(table, row));
     }
@@ -89,11 +89,11 @@ public class CatalogAdminAuditOutboxPublisher {
         String previousStatus = String.valueOf(candidate.get("status"));
 
         int claimed = jdbc.update("""
-                        UPDATE """ + table + """
+                        UPDATE %s
                         SET status = 'PROCESSING', available_at = TIMESTAMPADD(SECOND, ?, CURRENT_TIMESTAMP(6)),
                             attempts = attempts + 1
                         WHERE id = ? AND status = ? AND available_at <= CURRENT_TIMESTAMP(6)
-                        """,
+                        """.formatted(table),
                 LEASE_SECONDS, rowId, previousStatus);
         if (claimed != 1) return;
 
@@ -112,10 +112,10 @@ public class CatalogAdminAuditOutboxPublisher {
                 sendRabbit(candidate, payload);
             }
             jdbc.update("""
-                            UPDATE """ + table + """
+                            UPDATE %s
                             SET status = 'PUBLISHED', published_at = NOW(6), last_error = NULL
                             WHERE id = ? AND status = 'PROCESSING'
-                            """, rowId);
+                            """.formatted(table), rowId);
         } catch (RuntimeException deliveryFailure) {
             recordFailure(table, rowId, attempt, deliveryFailure);
         }
@@ -159,10 +159,10 @@ public class CatalogAdminAuditOutboxPublisher {
         long retryDelaySeconds = Math.min(300L, 1L << Math.min(attempt, 8));
         String nextStatus = exhausted ? "DEAD_LETTER" : "PENDING";
         jdbc.update("""
-                        UPDATE """ + table + """
+                        UPDATE %s
                         SET status = ?, available_at = TIMESTAMPADD(SECOND, ?, CURRENT_TIMESTAMP(6)), last_error = ?
                         WHERE id = ? AND status = 'PROCESSING'
-                        """, nextStatus, retryDelaySeconds,
+                        """.formatted(table), nextStatus, retryDelaySeconds,
                 failure.getClass().getSimpleName(), rowId);
         log.warn("Administrative audit outbox delivery failed table={} row={}; attempt={}; status={}",
                 table, rowId, attempt, nextStatus);

@@ -29,12 +29,16 @@ public class FileRepository {
 
     public FileInfo store(MultipartFile file) throws IOException {
         ImageUploadPolicy.validate(List.of(file));
-        Map<?, ?> uploadResult = cloudinary.uploader().upload(
-                file.getBytes(),
-                ObjectUtils.asMap(
-                        "public_id", UUID.randomUUID().toString(),
-                        "resource_type", "image"
-                ));
+        byte[] bytes = file.getBytes();
+        Map<?, ?> uploadResult;
+        try {
+            uploadResult = cloudinary.uploader().upload(bytes, ObjectUtils.asMap(
+                    "public_id", UUID.randomUUID().toString(),
+                    "resource_type", "image"
+            ));
+        } catch (RuntimeException upstreamFailure) {
+            throw new MediaStorageException("Chưa tải được ảnh lên Cloudinary", upstreamFailure);
+        }
 
         return FileInfo.builder()
                 .name(Objects.toString(uploadResult.get("original_filename"), "unknown"))

@@ -10,12 +10,19 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.LocalTime;
 import java.util.List;
 
 @RestController
 @RequestMapping("/tour-departures/{departureId}/meeting-point")
 @RequiredArgsConstructor
 public class MeetingPointController {
+    public record MeetingPointInput(String address, String landmark, LocalTime arrivalTime, String directionsUrl) {
+        DepartureMeetingPoint toMeetingPoint() {
+            return new DepartureMeetingPoint(address, landmark, arrivalTime, directionsUrl);
+        }
+    }
+
     private final MeetingPointService meetingPoints;
 
     @GetMapping
@@ -31,13 +38,14 @@ public class MeetingPointController {
     }
 
     @PutMapping
-    public ApiResponse<DepartureMeetingPoint> put(@PathVariable int departureId, @RequestBody DepartureMeetingPoint input) {
-        return ApiResponse.<DepartureMeetingPoint>builder().result(meetingPoints.put(departureId, input)).build();
+    public ApiResponse<DepartureMeetingPoint> put(@PathVariable int departureId, @RequestBody MeetingPointInput input) {
+        return ApiResponse.<DepartureMeetingPoint>builder().result(meetingPoints.put(departureId, input.toMeetingPoint())).build();
     }
 
     @PutMapping("/options")
     public ApiResponse<List<DepartureMeetingPoint>> replace(@PathVariable int departureId,
-                                                            @RequestBody List<DepartureMeetingPoint> input) {
-        return ApiResponse.<List<DepartureMeetingPoint>>builder().result(meetingPoints.replace(departureId, input)).build();
+                                                            @RequestBody List<MeetingPointInput> input) {
+        var points = input.stream().map(point -> point == null ? null : point.toMeetingPoint()).toList();
+        return ApiResponse.<List<DepartureMeetingPoint>>builder().result(meetingPoints.replace(departureId, points)).build();
     }
 }

@@ -13,6 +13,7 @@ import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
+import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
@@ -43,6 +44,11 @@ public class CatalogExceptionHandler {
     @ExceptionHandler(MissingServletRequestParameterException.class)
     ResponseEntity<ApiResponse<?>> missingParameter(MissingServletRequestParameterException exception) {
         return badRequest("Thiếu tham số bắt buộc: " + exception.getParameterName());
+    }
+
+    @ExceptionHandler(MissingRequestHeaderException.class)
+    ResponseEntity<ApiResponse<?>> missingHeader(MissingRequestHeaderException exception) {
+        return badRequest("Thiếu header bắt buộc: " + exception.getHeaderName());
     }
 
     @ExceptionHandler(MethodArgumentTypeMismatchException.class)
@@ -210,8 +216,7 @@ public class CatalogExceptionHandler {
 
     private static boolean storageFailure(Throwable error) {
         for (Throwable cause = error; cause != null; cause = cause.getCause()) {
-            if (cause instanceof IOException
-                    || cause instanceof MediaStorageException
+            if (cause instanceof MediaStorageException
                     || cause.getClass().getName().startsWith("com.cloudinary.")) {
                 return true;
             }
