@@ -1,7 +1,7 @@
-import { describe, it, before, after } from 'node:test';
+import { describe, it, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { resolveRuntimeConfig, shutdownMockRuntime } from '../lib/config.mjs';
+import { resolveRuntimeConfig, shutdownMockRuntime, withIsolatedRateLimitGateway } from '../lib/config.mjs';
 import { ApiClient, assertRequestIdHeader } from '../lib/http_client.mjs';
 import { SocketIoClient } from '../lib/socketio_client.mjs';
 import {
@@ -21,6 +21,9 @@ import {
 import { buildSignedVnpayCallback } from '../lib/vnpay_signer.mjs';
 import {
   createAndPayBookingViaVnPay,
+  clearScenarioCustomer,
+  departureVersion,
+  invoicePayload,
   createPriceTourAndOpenDeparture,
   createTourGuide,
   eventually,
@@ -84,6 +87,12 @@ before(async () => {
   config = await resolveRuntimeConfig();
   client = new ApiClient(config);
   admin = await client.getAdminSession();
+});
+
+
+beforeEach(() => {
+  clearScenarioCustomer();
+  client.useIsolatedFixturePeer();
 });
 
 after(async () => {
@@ -299,7 +308,7 @@ describe('Tier 2 — Area 1: Auth, RBAC, Reviews & Socket.IO Boundaries (E2E-F01
       json: { email, password },
     });
     if (config.mode === 'live') {
-      assert.equal(loginRes.status, 403);
+      assert.equal(loginRes.status, 401);
     } else if (loginRes.status === 200) {
       const checkRes = await client.raw(`/api/v1/auth/users/${created.id}`, {
         method: 'GET',
@@ -331,6 +340,7 @@ describe('Tier 2 — Area 1: Auth, RBAC, Reviews & Socket.IO Boundaries (E2E-F01
     });
     assert.equal(noReason.status, 400);
 
+    await client.updateUserStatus(admin.token, created.id, { status: 'LOCKED', reason: 'Khoa truoc khi luu tru' });
     await client.archiveUser(admin.token, created.id, { reason: 'Luu tru tai khoan boundary test' });
     const afterArchive = await client.raw(`/api/v1/auth/users/${created.id}`, {
       method: 'GET',
@@ -356,7 +366,7 @@ describe('Tier 2 — Area 1: Auth, RBAC, Reviews & Socket.IO Boundaries (E2E-F01
   it('T2-42 [E2E-F02]: Non-admin user/role/permission writes return 403; duplicate role or permission code returns 400', async () => {
     const cust = await getOrCreateCustomer(client, admin.token);
     for (const [method, path, json] of [
-      ['POST', '/api/v1/auth/users', { username: 'Unauth User', email: uniqueEmail('x'), password: 'TestPass@2026!', roleId: 2 }],
+      ['POST', '/api/v1/auth/users', validCustomerRegisterPayload({ roleId: 2 })],
       ['POST', '/api/v1/auth/roles', validRolePayload()],
       ['POST', '/api/v1/auth/permissions', validPermissionPayload()],
     ]) {
@@ -770,7 +780,7 @@ describe('Tier 2 — Area 2: Catalog, Departures, Pricing, Files & Search Bounda
     });
     assert.equal(createForbidden.status, 403);
 
-    const missingOrphan = await client.raw('/api/v1/file/media/tour-orphans/missing-orphan-id-999', {
+    const missingOrphan = await client.raw('/api/v1/file/media/tour-orphans/58e077af-9f62-4592-9427-7e9875d944f1', {
       method: 'DELETE',
       token: admin.token,
     });
@@ -1043,7 +1053,7 @@ describe('Tier 2 — Area 3: Booking, Changes, Payment, Invoice & Mail Boundarie
       json: {
         clientKey: uniqueClientKey(),
         sourceId: bundle.departure.id,
-        expectedVersion: bundle.departure.version,
+        expectedVersion: await departureVersion(client, admin.token, bundle.departure.id),
         reasonCode: 'NATURAL_DISASTER',
         reason: 'Qua ngan',
         evidence: 'Ngan',
@@ -1136,7 +1146,7 @@ describe('Tier 2 — Area 3: Booking, Changes, Payment, Invoice & Mail Boundarie
       json: {
         clientKey: uniqueClientKey(),
         sourceId: bundle.departure.id,
-        expectedVersion: bundle.departure.version,
+        expectedVersion: await departureVersion(client, admin.token, bundle.departure.id),
         reasonCode: 'NATURAL_DISASTER',
         reason: 'Bao lon lam gian doan tuyen duong khu vuc',
         evidence: 'Thong bao khan cap so 10/TB-PCTT',
@@ -1182,7 +1192,7 @@ describe('Tier 2 — Area 3: Booking, Changes, Payment, Invoice & Mail Boundarie
     const { result: proposal } = await client.createShopBookingChange(admin.token, {
       clientKey: uniqueClientKey(),
       sourceId: bundle.departure.id,
-      expectedVersion: bundle.departure.version,
+      expectedVersion: await departureVersion(client, admin.token, bundle.departure.id),
       reasonCode: 'NATURAL_DISASTER',
       reason: 'Thien tai lam gian doan hanh trinh khach doan',
       evidence: 'Van ban xac nhan su co so 21/VB-DL',
@@ -1209,7 +1219,7 @@ describe('Tier 2 — Area 3: Booking, Changes, Payment, Invoice & Mail Boundarie
       json: {
         clientKey: uniqueClientKey(),
         sourceId: bundle.departure.id,
-        expectedVersion: bundle.departure.version,
+        expectedVersion: await departureVersion(client, admin.token, bundle.departure.id),
         reasonCode: 'NATURAL_DISASTER',
         reason: 'Khach khong co quyen tao de xuat su co',
         evidence: 'Chung tu gia lap 12345',
@@ -1237,7 +1247,7 @@ describe('Tier 2 — Area 3: Booking, Changes, Payment, Invoice & Mail Boundarie
     await client.createShopBookingChange(admin.token, {
       clientKey: uniqueClientKey(),
       sourceId: bundle.departure.id,
-      expectedVersion: bundle.departure.version,
+      expectedVersion: await departureVersion(client, admin.token, bundle.departure.id),
       reasonCode: 'NATURAL_DISASTER',
       reason: 'Thien tai lam gian doan hanh trinh khach doan',
       evidence: 'Van ban xac nhan su co so 22/VB-DL',
@@ -1427,7 +1437,7 @@ describe('Tier 2 — Area 3: Booking, Changes, Payment, Invoice & Mail Boundarie
     const res = await client.raw('/api/v1/invoice/direct/create', {
       method: 'POST',
       token: cust.token,
-      json: { bookingId: 1, bookingRequest: { bookingId: 1 } },
+      json: invoicePayload(1, cust.user.id, 1),
     });
     assert.equal(res.status, 403);
   });
@@ -1453,7 +1463,7 @@ describe('Tier 2 — Area 3: Booking, Changes, Payment, Invoice & Mail Boundarie
     const duplicateCreate = await client.raw('/api/v1/invoice/direct/create', {
       method: 'POST',
       token: admin.token,
-      json: { bookingId: Number(paid.booking.id), bookingRequest: { bookingId: Number(paid.booking.id) } },
+      json: invoicePayload(paid.booking.id, cust.user.id, bundle.departure.id),
     });
     assert.equal(duplicateCreate.status, 409);
   });
@@ -1667,7 +1677,7 @@ describe('Tier 2 — Area 4: Operations, Audit Logs, AI & Gateway Boundaries (E2
     const { result: prop } = await client.createShopBookingChange(admin.token, {
       clientKey: uniqueClientKey(),
       sourceId: bundle.departure.id,
-      expectedVersion: bundle.departure.version,
+      expectedVersion: await departureVersion(client, admin.token, bundle.departure.id),
       reasonCode: 'NATURAL_DISASTER',
       reason: 'Kiem tra REPLACEMENT_ONLY khong bao OVERDUE_UNCONFIRMED ao',
       evidence: 'Van ban xac nhan su co 77/VB',
@@ -1707,7 +1717,7 @@ describe('Tier 2 — Area 4: Operations, Audit Logs, AI & Gateway Boundaries (E2
     await client.createShopBookingChange(admin.token, {
       clientKey: uniqueClientKey(),
       sourceId: bundle.departure.id,
-      expectedVersion: bundle.departure.version,
+      expectedVersion: await departureVersion(client, admin.token, bundle.departure.id),
       reasonCode: 'NATURAL_DISASTER',
       reason: 'Su co bao lon dinh chi chuyen va khoa diem danh',
       evidence: 'Thong bao khan so 99/KTTV',
@@ -2047,45 +2057,35 @@ describe('Tier 2 — Area 4: Operations, Audit Logs, AI & Gateway Boundaries (E2
     assert.equal(helpB.selectedBookingId, null, 'Must never expose another user bookingId');
   });
 
-  it('T2-35 [E2E-F15]: Isolated LoginRateLimitFilter burst on /register triggers 429 + Retry-After without blocking /login', async () => {
-    const syntheticIp = `198.51.100.${Math.floor(150 + Math.random() * 90)}`;
-    let hit429 = null;
-    for (let i = 0; i < 8; i += 1) {
-      const res = await client.raw('/api/v1/auth/users/register', {
+  it('T2-35 [E2E-F15]: An isolated registration burst is throttled without consuming the login quota', async () => {
+    await withIsolatedRateLimitGateway(config, async (isolated) => {
+      const burst = new ApiClient(isolated);
+      const attempt = () => burst.raw('/api/v1/auth/users/register', {
         method: 'POST',
-        headers: { 'X-Forwarded-For': syntheticIp },
-        json: validCustomerRegisterPayload(),
+        json: validCustomerRegisterPayload({ username: 'User_123!' }),
       });
-      if (res.status === 429) {
-        hit429 = res;
-        break;
-      }
-    }
-    assert.ok(hit429, 'Expected 429 after >5 register attempts in 1 minute');
-    assert.equal(hit429.data?.code, 1429);
-    assert.ok(Number(hit429.headers.get('retry-after')) >= 1);
+      for (let i = 0; i < 5; i += 1) assert.equal((await attempt()).status, 400);
+      const limited = await attempt();
+      assert.equal(limited.status, 429);
+      assert.equal(limited.data?.code, 1429);
+      assert.ok(Number(limited.headers.get('retry-after')) >= 1);
 
-    const loginAttempt = await client.raw('/api/v1/auth/users/login', {
-      method: 'POST',
-      headers: { 'X-Forwarded-For': syntheticIp },
-      json: { email: uniqueEmail('unblocked'), password: 'WrongPassword@1' },
+      const login = await burst.raw('/api/v1/auth/users/login', {
+        method: 'POST',
+        json: { email: uniqueEmail('unblocked'), password: 'WrongPassword@1' },
+      });
+      assert.ok([400, 401, 404].includes(login.status), `Unexpected login status ${login.status}`);
     });
-    assert.notEqual(loginAttempt.status, 429);
   });
 
-  it('T2-36 [E2E-F15]: Isolated AiAdmissionFilter burst on /ai/chat triggers 429 AI_RATE_LIMITED + Retry-After', async () => {
-    const syntheticIp = `198.51.100.${Math.floor(150 + Math.random() * 90)}`;
-    const { result: conv } = await client.api('/api/v1/ai/conversations', {
-      method: 'POST',
-      expectedStatus: 201,
-      headers: { 'X-Forwarded-For': syntheticIp },
-      json: {},
-    });
-    let hit429 = null;
-    for (let i = 0; i < 10; i += 1) {
-      const res = await client.raw('/api/v1/ai/chat', {
+  it('T2-36 [E2E-F15]: An isolated chat burst returns 429 AI_RATE_LIMITED and Retry-After', async () => {
+    await withIsolatedRateLimitGateway(config, async (isolated) => {
+      const burst = new ApiClient(isolated);
+      const { result: conv } = await burst.api('/api/v1/ai/conversations', {
+        method: 'POST', expectedStatus: 201, json: {},
+      });
+      const attempt = () => burst.raw('/api/v1/ai/chat', {
         method: 'POST',
-        headers: { 'X-Forwarded-For': syntheticIp },
         json: {
           conversationId: conv.conversationId,
           requestId: crypto.randomUUID(),
@@ -2093,14 +2093,15 @@ describe('Tier 2 — Area 4: Operations, Audit Logs, AI & Gateway Boundaries (E2
           selectedTourId: 1,
         },
       });
-      if (res.status === 429) {
-        hit429 = res;
-        break;
+      for (let i = 0; i < 6; i += 1) {
+        const response = await attempt();
+        assert.notEqual(response.status, 429, 'The Gateway bucket must start empty');
       }
-    }
-    assert.ok(hit429, 'Expected 429 after >6 ai/chat attempts in 1 minute');
-    assert.equal(hit429.data?.code, 1429);
-    assert.equal(hit429.data?.error?.type, 'AI_RATE_LIMITED');
-    assert.ok(Number(hit429.headers.get('retry-after')) >= 1);
+      const limited = await attempt();
+      assert.equal(limited.status, 429);
+      assert.equal(limited.data?.code, 1429);
+      assert.equal(limited.data?.error?.type, 'AI_RATE_LIMITED');
+      assert.ok(Number(limited.headers.get('retry-after')) >= 1);
+    });
   });
 });

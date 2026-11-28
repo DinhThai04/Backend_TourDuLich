@@ -1,4 +1,4 @@
-import { describe, it, before, after } from 'node:test';
+import { describe, it, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { resolveRuntimeConfig, shutdownMockRuntime } from '../lib/config.mjs';
@@ -22,6 +22,8 @@ import {
 import {
   completePastDueDepartureEndToEnd,
   createAndPayBookingViaVnPay,
+  clearScenarioCustomer,
+  departureVersion,
   createPriceTourAndOpenDeparture,
   createTourGuide,
   eventually,
@@ -47,6 +49,12 @@ before(async () => {
   config = await resolveRuntimeConfig();
   client = new ApiClient(config);
   admin = await client.getAdminSession();
+});
+
+
+beforeEach(() => {
+  clearScenarioCustomer();
+  client.useIsolatedFixturePeer();
 });
 
 after(async () => {
@@ -263,7 +271,7 @@ describe('Tier 3 — Cross-Feature Pairwise Integration Flows', () => {
     const { result: shopRes } = await client.createShopBookingChange(admin.token, {
       clientKey: uniqueClientKey(),
       sourceId: bundle.departure.id,
-      expectedVersion: bundle.departure.version,
+      expectedVersion: await departureVersion(client, admin.token, bundle.departure.id),
       reasonCode: 'NATURAL_DISASTER',
       reason: incidentReason,
       evidence: 'Cong van canh bao thoi tiet so 123/TB-KTTV',
@@ -609,7 +617,7 @@ describe('Tier 3 — Cross-Feature Pairwise Integration Flows', () => {
     const { result: prop } = await client.createShopBookingChange(admin.token, {
       clientKey: uniqueClientKey(),
       sourceId: bundle.departure.id,
-      expectedVersion: bundle.departure.version,
+      expectedVersion: await departureVersion(client, admin.token, bundle.departure.id),
       reasonCode: 'OFFICIAL_SAFETY_RESTRICTION',
       reason: 'Tam hoan lich cu va chuyen sang chuyen thay the an toan',
       evidence: 'Quyet dinh tam dung luu thong so 55/QD-UBND',
@@ -681,7 +689,11 @@ describe('Tier 3 — Cross-Feature Pairwise Integration Flows', () => {
     assert.ok(events.length >= 2);
   });
 
-  it('T3-14: File Avatar Upload + Owner Lookup + Binary Download + Location Image + Orphan Cleanup', async () => {
+  it('T3-14: File Avatar Upload + Owner Lookup + Binary Download + Location Image + Orphan Cleanup', async (t) => {
+    if (config.mode === 'live' && !config.cloudinaryLiveEnabled) {
+      t.skip('Cloudinary credentials are required for the successful media lifecycle.');
+      return;
+    }
     const cust = await getOrCreateCustomer(client, admin.token);
     const avt = await client.uploadAvatar(cust.token, cust.user.id, minimalPngBuffer(), 'p3.png', 'image/png');
     assert.ok(avt.data?.url);

@@ -62,7 +62,7 @@ const files = selectTestFiles(tier);
 console.log(`[SGU Tour E2E] Running mode=${mode} tier=${tier} files=${files.length}`);
 
 // Run sequential test files via node --test --test-concurrency=1 so the single Admin session
-// is never invalidated by concurrent admin logins, and rate-limit tests execute cleanly last in Tier 2.
+// is never invalidated by concurrent admin logins. Tier 2 rate-limit cases use dedicated Gateways.
 const child = spawn(
   process.execPath,
   ['--test', '--test-concurrency=1', ...files],

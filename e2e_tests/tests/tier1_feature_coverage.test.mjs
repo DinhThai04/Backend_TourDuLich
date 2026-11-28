@@ -1,4 +1,4 @@
-import { describe, it, before, after } from 'node:test';
+import { describe, it, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { resolveRuntimeConfig, shutdownMockRuntime } from '../lib/config.mjs';
@@ -23,6 +23,9 @@ import {
 import { buildSignedVnpayCallback, extractVnpayUrlParams } from '../lib/vnpay_signer.mjs';
 import {
   createAndPayBookingViaVnPay,
+  clearScenarioCustomer,
+  departureVersion,
+  invoicePayload,
   createPriceTourAndOpenDeparture,
   createTourGuide,
   eventually,
@@ -40,6 +43,12 @@ before(async () => {
   config = await resolveRuntimeConfig();
   client = new ApiClient(config);
   admin = await client.getAdminSession();
+});
+
+
+beforeEach(() => {
+  clearScenarioCustomer();
+  client.useIsolatedFixturePeer();
 });
 
 after(async () => {
@@ -80,10 +89,12 @@ describe('Tier 1 — Area 1: Auth, Identity, RBAC & Reviews + Socket.IO (E2E-F01
 
   it('T1-04 [E2E-F01]: Logout revokes access token on subsequent protected call', async () => {
     const cust = await getOrCreateCustomer(client, admin.token, { fresh: true });
-    await client.api('/api/v1/auth/users/logout', {
+    const logout = await client.raw('/api/v1/auth/users/logout', {
       method: 'POST',
       json: { token: cust.token, refreshToken: cust.refreshToken },
     });
+    assert.equal(logout.status, 200);
+    assert.equal(logout.data?.code, 1000);
     const afterLogout = await client.raw(`/api/v1/auth/users/${cust.user.id}`, {
       method: 'GET',
       token: cust.token,
@@ -204,6 +215,7 @@ describe('Tier 1 — Area 1: Auth, Identity, RBAC & Reviews + Socket.IO (E2E-F01
       password: 'TestPass@2026!',
       roleId: 2,
     });
+    await client.updateUserStatus(admin.token, archUser.id, { status: "LOCKED", reason: "Khoa truoc khi luu tru" });
     const { result: archived } = await client.archiveUser(admin.token, archUser.id, {
       reason: 'Luu tru tai khoan E2E',
     });
@@ -466,8 +478,14 @@ describe('Tier 1 — Area 2: Catalog, Departures, Pricing, Files & Search (E2E-F
       type: 'DESTINATION',
       region: 'CENTRAL',
     });
-    const { result: loc } = await client.postMultipart('/api/v1/tour/locations', locFd, { token: admin.token });
-    assert.ok(loc.id);
+    if (config.mode === 'mock' || config.cloudinaryLiveEnabled) {
+      const { result: loc } = await client.postMultipart('/api/v1/tour/locations', locFd, { token: admin.token });
+      assert.ok(loc.id);
+    } else {
+      const result = await client.raw('/api/v1/tour/locations', { method: 'POST', token: admin.token, body: locFd });
+      assert.equal(result.status, 502);
+      assert.equal(result.data?.code, 1502);
+    }
 
     const vehId = `VH-E2E-${alphaToken(5).toUpperCase()}`;
     const { result: veh } = await client.api('/api/v1/tour/vehicles', {
@@ -484,7 +502,7 @@ describe('Tier 1 — Area 2: Catalog, Departures, Pricing, Files & Search (E2E-F
   it('T1-50 [E2E-F04]: Advice locations, advice search, and unused tour deletion succeed', async () => {
     const { result: advLocs } = await client.adviceLocations();
     assert.ok(Array.isArray(advLocs) && advLocs.length > 0);
-    const { result: advSearch } = await client.adviceSearch({ query: 'Da Nang' });
+    const { result: advSearch } = await client.adviceSearch({ criteria: {}, page: 0, size: 5 });
     assert.ok(advSearch && typeof advSearch === 'object');
 
     const { result: depLocs } = await client.api('/api/v1/tour/locations/departures', { method: 'GET' });
@@ -657,6 +675,15 @@ describe('Tier 1 — Area 2: Catalog, Departures, Pricing, Files & Search (E2E-F
 
   it('T1-56 [E2E-F06]: Avatar upload, owner file lookup, location image upload & binary download succeed', async () => {
     const cust = await getOrCreateCustomer(client, admin.token, { fresh: true });
+    if (config.mode === 'live' && !config.cloudinaryLiveEnabled) {
+      const body = buildMultipartImageFormData('file', minimalPngBuffer(), 'avatar.png', 'image/png');
+      const unavailable = await client.raw(`/api/v1/file/media/uploadAvt/${cust.user.id}`, {
+        method: 'POST', token: cust.token, body,
+      });
+      assert.equal(unavailable.status, 502);
+      assert.equal(unavailable.data?.code, 1502);
+      return;
+    }
     const avtRes = await client.uploadAvatar(cust.token, cust.user.id, minimalPngBuffer(), 'avatar.png', 'image/png');
     assert.ok(avtRes.data?.url);
 
@@ -680,6 +707,14 @@ describe('Tier 1 — Area 2: Catalog, Departures, Pricing, Files & Search (E2E-F
   it('T1-57 [E2E-F06]: Tour image upload retry attaches gallery media and orphan delete cleans up', async () => {
     const bundle = await createPriceTourAndOpenDeparture(client, admin.token, { includeImage: false });
     const imgFd = buildMultipartImageFormData('files', minimalJpegBuffer(), 'gallery.jpg', 'image/jpeg');
+    if (config.mode === 'live' && !config.cloudinaryLiveEnabled) {
+      const unavailable = await client.raw(`/api/v1/tour/tours/${bundle.tour.id}/images`, {
+        method: 'POST', token: admin.token, body: imgFd,
+      });
+      assert.equal(unavailable.status, 502);
+      assert.equal(unavailable.data?.code, 1502);
+      return;
+    }
     const { result: updatedTour } = await client.uploadTourImages(admin.token, bundle.tour.id, imgFd);
     assert.equal(updatedTour.imageUploadStatus, 'COMPLETE');
 
@@ -738,8 +773,16 @@ describe('Tier 1 — Area 2: Catalog, Departures, Pricing, Files & Search (E2E-F
       });
       assert.ok(syncRes && typeof syncRes.total === 'number');
     }
-    const { result: adv } = await client.adviceSearch({ query: 'Đà Nẵng' });
+    const { result: adv } = await client.adviceSearch({ criteria: { region: 'CENTRAL' }, page: 0, size: 5 });
     assert.ok(adv && Array.isArray(adv.tours));
+    assert.equal(adv.page, 0);
+    assert.equal(adv.size, 5);
+    assert.equal(adv.searchSummary.returnedCount, adv.tours.length);
+    const obsolete = await client.raw('/api/v1/tour/advice/search', {
+      method: 'POST', json: { query: 'Đà Nẵng' },
+    });
+    assert.equal(obsolete.status, 400);
+    assert.equal(obsolete.data.error.type, 'INVALID_REQUEST');
   });
 });
 
@@ -1027,7 +1070,7 @@ describe('Tier 1 — Area 3: Booking, Changes, Payment, Invoice & Mail (E2E-F08.
     const payload = {
       clientKey: uniqueClientKey(),
       sourceId: bundle.departure.id,
-      expectedVersion: bundle.departure.version,
+      expectedVersion: await departureVersion(client, admin.token, bundle.departure.id),
       reasonCode: 'NATURAL_DISASTER',
       reason: 'Bao so 5 anh huong tuyen duong ven bien mien Trung',
       evidence: 'Cong van canh bao so 45/BC-PCTT',
@@ -1072,7 +1115,7 @@ describe('Tier 1 — Area 3: Booking, Changes, Payment, Invoice & Mail (E2E-F08.
     await client.createShopBookingChange(admin.token, {
       clientKey: uniqueClientKey(),
       sourceId: bundle.departure.id,
-      expectedVersion: bundle.departure.version,
+      expectedVersion: await departureVersion(client, admin.token, bundle.departure.id),
       reasonCode: 'OFFICIAL_SAFETY_RESTRICTION',
       reason: 'Tam dung tuyen tham quan theo khuyen cao an toan giao thong',
       evidence: 'Thong bao an toan so 12/TB-ATGT',
@@ -1119,7 +1162,7 @@ describe('Tier 1 — Area 3: Booking, Changes, Payment, Invoice & Mail (E2E-F08.
     const { result: proposal } = await client.createShopBookingChange(admin.token, {
       clientKey: uniqueClientKey(),
       sourceId: bundle.departure.id,
-      expectedVersion: bundle.departure.version,
+      expectedVersion: await departureVersion(client, admin.token, bundle.departure.id),
       reasonCode: 'UNAVOIDABLE_TRANSPORT_DISRUPTION',
       reason: 'Su co van tai duong bo can huy va thay the chuyen',
       evidence: 'Bien ban xac nhan nha xe so 09/BB-VT',
@@ -1366,7 +1409,7 @@ describe('Tier 1 — Area 3: Booking, Changes, Payment, Invoice & Mail (E2E-F08.
       assert.ok(Array.isArray(rows) && rows.length >= 1);
       return rows;
     }, { label: 'T1-74 invoice-transactions' });
-    assert.equal(Number(txns[0].bookingId), Number(paid.booking.id));
+    assert.ok(txns.some(row => row.reference === paid.ipnParams.vnp_TxnRef));
   });
 
   it('T1-75 [E2E-F11]: Direct invoice creation path respects mode and authorization contract', async () => {
@@ -1386,7 +1429,7 @@ describe('Tier 1 — Area 3: Booking, Changes, Payment, Invoice & Mail (E2E-F08.
     const res = await client.raw('/api/v1/invoice/direct/create', {
       method: 'POST',
       token: admin.token,
-      json: { bookingId: Number(booking.id), bookingRequest: { bookingId: Number(booking.id) } },
+      json: invoicePayload(booking.id, cust.user.id, bundle.departure.id),
     });
     if (config.mode === 'mock') {
       assert.equal(res.status, 200);
@@ -1525,7 +1568,7 @@ describe('Tier 1 — Area 4: Operations, Audit Logs, AI & Edge Gateway (E2E-F13.
         json: { accountId: guide.created.id, forceOverride: false, reason: 'E2E assign' },
       },
     );
-    assert.equal(manifest.guideAccountId, guide.created.id);
+    assert.equal(Number(manifest.guideAccountId), Number(guide.created.id));
 
     const { result: assigned } = await client.api('/api/v1/booking/operations/departures/assigned', {
       method: 'GET',

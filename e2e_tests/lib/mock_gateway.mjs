@@ -1734,9 +1734,34 @@ export async function startMockGateway(options = {}) {
       }
       const body = parseJson();
       if (!body || typeof body !== 'object') return err(res, 400, 1400, 'Dữ liệu tìm tour không đúng hợp đồng.');
-      const kw = String(body.query || body.keyword || '').toLowerCase();
-      const matched = tours.filter((t) => !kw || t.tourTitle.toLowerCase().includes(kw) || t.destinationLocationName.toLowerCase().includes(kw));
-      return ok(res, { tours: matched, total: matched.length });
+      const allowed = ['criteria', 'page', 'size'];
+      const criteriaFields = ['region', 'destinationId', 'originId', 'maxBudgetVnd', 'budgetScope',
+        'departureFrom', 'departureTo', 'party', 'searchMode'];
+      const { criteria, page = 0, size = 5 } = body;
+      if (Array.isArray(body) || Object.keys(body).some((key) => !allowed.includes(key))
+          || !criteria || typeof criteria !== 'object' || Array.isArray(criteria)
+          || Object.keys(criteria).some((key) => !criteriaFields.includes(key))
+          || !Number.isInteger(page) || page < 0 || !Number.isInteger(size) || size < 1 || size > 5) {
+        return sendJson(res, 400, {
+          code: 1400, message: 'Dữ liệu tìm tour không đúng hợp đồng.',
+          error: { type: 'INVALID_REQUEST', retryable: false },
+        });
+      }
+      const matched = tours.filter((tour) => (!criteria.destinationId || tour.destinationLocationId === criteria.destinationId)
+        && (!criteria.originId || tour.departureLocationId === criteria.originId)
+        && (criteria.maxBudgetVnd == null || tour.basePrice <= criteria.maxBudgetVnd));
+      const checkedAt = new Date().toISOString();
+      const cards = matched.slice(page * size, (page + 1) * size).map((tour) => ({
+        tourId: tour.id, tourProgram: tour.tourProgram, title: tour.tourTitle,
+        destinationName: tour.destinationLocationName, region: criteria.region ?? null, durationDays: tour.duration,
+        imageUrl: tour.imageIds?.[0] ?? null, detailPath: `/tours/detail/${tour.id}`,
+        price: { amountVnd: tour.basePrice, currency: 'VND', basis: criteria.budgetScope ?? 'PER_ADULT',
+          isEstimate: true, singleSupplementIncluded: false, checkedAt },
+        availability: { status: 'NO_FUTURE_DEPARTURE', departureId: null, departureAt: null, availableSeats: null, checkedAt },
+      }));
+      return ok(res, { tours: cards, page, size, searchSummary: { returnedCount: cards.length,
+        matchingCatalogCount: matched.length, matchingBookableCount: 0, hasMore: (page + 1) * size < matched.length,
+        dataAsOf: checkedAt } });
     }
 
     if (method === 'GET' && relPath === '/pricing/prices') {
@@ -1938,6 +1963,7 @@ export async function startMockGateway(options = {}) {
       if (!d) return err(res, 404, 1404, 'Not found');
       return ok(res, {
         departureId: d.id,
+        version: d.version,
         capacity: d.capacity,
         availableSeats: d.availableSeats,
         occupied: d.capacity - d.availableSeats,
@@ -2704,7 +2730,7 @@ export async function startMockGateway(options = {}) {
       if (!hasAuthority(authCtx, 'INVOICES_GET_ALL')) return err(res, 403, 1403, 'Forbidden');
       const bid = Number(relPath.split('/').pop());
       const inv = invoices.get(bid);
-      return ok(res, inv ? [{ invoiceId: inv.id, bookingId: bid, status: inv.status, amount: inv.totalAmount, txnRef: inv.txnRef, createdAt: inv.createdAt }] : []);
+      return ok(res, inv ? [{ invoiceId: inv.id, bookingId: bid, status: inv.status, amount: inv.totalAmount, txnRef: inv.txnRef, reference: inv.txnRef, createdAt: inv.createdAt }] : []);
     }
     if (method === 'POST' && relPath === '/booking/operations/integrity/rescan') {
       if (!isAdmin(authCtx)) return err(res, 403, 1403, 'Forbidden');

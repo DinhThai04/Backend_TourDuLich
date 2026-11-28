@@ -1,4 +1,4 @@
-import { describe, it, before, after } from 'node:test';
+import { describe, it, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { resolveRuntimeConfig, shutdownMockRuntime } from '../lib/config.mjs';
@@ -19,6 +19,7 @@ import {
 import {
   completePastDueDepartureEndToEnd,
   createAndPayBookingViaVnPay,
+  clearScenarioCustomer,
   createPriceTourAndOpenDeparture,
   createTourGuide,
   eventually,
@@ -45,6 +46,12 @@ before(async () => {
   config = await resolveRuntimeConfig();
   client = new ApiClient(config);
   admin = await client.getAdminSession();
+});
+
+
+beforeEach(() => {
+  clearScenarioCustomer();
+  client.useIsolatedFixturePeer();
 });
 
 after(async () => {

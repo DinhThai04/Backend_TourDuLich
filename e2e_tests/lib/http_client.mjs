@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomInt } from 'node:crypto';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -85,6 +86,11 @@ export class ApiClient {
     this.config = config;
   }
 
+  useIsolatedFixturePeer() {
+    if (this.config.mode !== 'mock' && !this.config.isolatedFixture) return;
+    this.fixturePeer = `198.${randomInt(18, 20)}.${randomInt(0, 256)}.${randomInt(1, 255)}`;
+  }
+
   async raw(path, options = {}) {
     const base = (options.baseUrl || this.config.baseUrl).replace(/\/+$/, '');
     const fullUrl = path.startsWith('http://') || path.startsWith('https://')
@@ -92,6 +98,9 @@ export class ApiClient {
       : `${base}${path.startsWith('/') ? '' : '/'}${path}`;
 
     const headers = new Headers(options.headers || {});
+    if (this.fixturePeer && base === this.config.gatewayUrl && !headers.has('X-Forwarded-For')) {
+      headers.set('X-Forwarded-For', this.fixturePeer);
+    }
     if (options.token) {
       headers.set('Authorization', `Bearer ${options.token}`);
     }
@@ -216,6 +225,9 @@ export class ApiClient {
       ? path
       : `${base}${path.startsWith('/') ? '' : '/'}${path}`;
     const headers = new Headers(options.headers || {});
+    if (this.fixturePeer && base === this.config.gatewayUrl && !headers.has('X-Forwarded-For')) {
+      headers.set('X-Forwarded-For', this.fixturePeer);
+    }
     if (options.token) {
       headers.set('Authorization', `Bearer ${options.token}`);
     }

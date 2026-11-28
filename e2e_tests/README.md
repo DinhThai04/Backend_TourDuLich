@@ -12,15 +12,16 @@ Zero-dependency **Node.js 22 (`node --test`)** opaque-box E2E test suite verifyi
 - `lib/fixtures.mjs` — Per-run unique DTO-compliant fixture generators (`RegisterRequest`, `vietnamAddress.json` addresses, underage guardian fields, minimal JPEG/PNG buffers, RBAC payloads).
 - `lib/mock_gateway.mjs` — Isolated offline mock Gateway + Nginx + RFC 6455 Socket.IO server used exclusively in `E2E_MODE=mock`.
 - `tests/_helpers.mjs` — Shared flow helpers (`eventually`, customer/guide/tour/booking setup, `findPastDueOpenDeparture`, `completePastDueDepartureEndToEnd`).
-- `tests/self_test.harness.test.mjs` — 12 unit self-tests for signer, JWT decoder, Socket.IO codec, fixtures, env normalization, CLI runner, and live-mode isolation.
-- `tests/tier1_feature_coverage.test.mjs` — 37 isolated happy-path tests across all 6 feature areas.
-- `tests/tier2_boundary_corner.test.mjs` — 36 boundary, negative, security, and isolated rate-limit tests across all 6 feature areas.
-- `tests/tier3_cross_feature.test.mjs` — 8 cross-feature pairwise integration flows.
-- `tests/tier4_real_world.test.mjs` — 6 end-to-end real-world application scenarios through Gateway and Nginx `:80`.
+- `tests/self_test.harness.test.mjs` — 15 unit self-tests for signer, JWT decoder, Socket.IO codec, fixtures, env normalization, CLI runner, and live-mode isolation.
+- `tests/tier1_feature_coverage.test.mjs` — 83 isolated happy-path tests across all 6 feature areas.
+- `tests/tier2_boundary_corner.test.mjs` — 89 boundary, negative, security, and isolated rate-limit tests across all 6 feature areas.
+- `tests/tier3_cross_feature.test.mjs` — 16 cross-feature pairwise integration flows.
+- `tests/tier4_real_world.test.mjs` — 8 end-to-end real-world application scenarios through Gateway and Nginx `:80`.
 
 ## Environment Variables
 Reads explicit environment variables first, falling back to `Backend_TourDuLich/.env.microservice` / `.env`:
 - `E2E_MODE`: `live` (default) or `mock`
+- `E2E_RATE_LIMIT_GATEWAY_URL`: dedicated direct Gateway address for the live rate-limit cases. Use a fresh fixture Gateway with the default limits (5 registrations and 6 chats per minute). Mock mode starts a new listener for each case.
 - `E2E_TIER`: `all` (default), `self`, `1`, `2`, `3`, or `4` (CLI `--tier=` overrides)
 - `GATEWAY_URL`: API Gateway base URL (takes precedence over `BASE_URL`; default `http://localhost:8888`)
 - `BASE_URL`: Fallback API Gateway base URL (default `http://localhost:8888`)
@@ -44,5 +45,6 @@ node /home/agent/workspace/Project/Backend_TourDuLich/e2e_tests/run_e2e.mjs --mo
 ### Live Docker Mode (5-Service Stack + Frontend Nginx `:80`)
 ```bash
 GATEWAY_URL=http://localhost:8888 FRONTEND_URL=http://localhost:80 \
+  E2E_RATE_LIMIT_GATEWAY_URL=http://localhost:18888 \
   /home/agent/workspace/Project/Backend_TourDuLich/e2e_tests/run_e2e.sh --mode=live --tier=all
 ```

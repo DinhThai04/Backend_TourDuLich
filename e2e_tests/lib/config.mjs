@@ -29,6 +29,7 @@ function parseDotEnvFile(filePath) {
 }
 
 export function loadEnvFiles() {
+  if (process.env.E2E_ENV_FILE) return parseDotEnvFile(process.env.E2E_ENV_FILE);
   const candidates = [
     path.join(BACKEND_ROOT, '.env.microservice'),
     path.join(BACKEND_ROOT, '.env'),
@@ -69,11 +70,13 @@ export function loadConfig() {
 
   return {
     mode,
+    isolatedFixture: process.env.E2E_ISOLATED_FIXTURE === "true",
     baseUrl,
     gatewayUrl,
     frontendUrl,
     socketUrl,
     frontendEnabled,
+    rateLimitGatewayUrl: get('E2E_RATE_LIMIT_GATEWAY_URL', '').replace(/\/+$/, ''),
     adminEmail: get('ADMIN_EMAIL', 'admin@example.com'),
     adminPassword: get('ADMIN_PASSWORD', 'admin123'),
     vnpayTmnCode: get('VNPAY_TMN_CODE', mode === 'mock' ? 'MOCKTMN1' : ''),
@@ -120,6 +123,23 @@ export async function resolveRuntimeConfig() {
     socketUrl: cachedMockHandle.socketUrl,
     mockHandle: cachedMockHandle,
   };
+}
+
+export async function withIsolatedRateLimitGateway(config, run) {
+  if (config.mode === 'live') {
+    if (!config.rateLimitGatewayUrl || config.rateLimitGatewayUrl === config.gatewayUrl
+        || config.rateLimitGatewayUrl === config.frontendUrl) {
+      throw new Error('Live rate-limit tests need a dedicated direct Gateway (E2E_RATE_LIMIT_GATEWAY_URL).');
+    }
+    return run({ ...config, baseUrl: config.rateLimitGatewayUrl, gatewayUrl: config.rateLimitGatewayUrl });
+  }
+  const { startMockGateway } = await import('./mock_gateway.mjs');
+  const gateway = await startMockGateway();
+  try {
+    return await run({ ...config, baseUrl: gateway.baseUrl, gatewayUrl: gateway.baseUrl });
+  } finally {
+    await gateway.close();
+  }
 }
 
 export async function shutdownMockRuntime() {

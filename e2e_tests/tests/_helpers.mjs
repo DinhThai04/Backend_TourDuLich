@@ -42,6 +42,24 @@ export async function registerAndLoginCustomer(client, overrides = {}) {
 
 let sharedCustomerCache = null;
 
+export function clearScenarioCustomer() {
+  sharedCustomerCache = null;
+}
+
+export async function departureVersion(client, adminToken, id) {
+  const { result } = await client.api(`/api/v1/tour/tour-departures/${id}/capacity`, { token: adminToken });
+  return result.version;
+}
+
+export function invoicePayload(bookingId, accountId, departureId) {
+  return {
+    bookingRequest: {
+      bookingId: String(bookingId), userId: String(accountId), tourDepartureId: String(departureId),
+      listOfCustomers: [validAdultPassenger()],
+    },
+  };
+}
+
 /**
  * Creates a customer via Admin API (`POST /api/v1/auth/users`, exempt from LoginRateLimitFilter's
  * 5/min public `/register` bucket) and logs in once per baseUrl unless `fresh: true` is passed.
