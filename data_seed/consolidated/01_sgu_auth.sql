@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS `users` (
   `username` VARCHAR(50) NOT NULL,
   `role_id` BIGINT DEFAULT NULL,
   `status` VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
+  `must_change_password` TINYINT(1) NOT NULL DEFAULT 0, -- V018
   PRIMARY KEY (`id`),
   UNIQUE KEY `UK_6dotkott2kjsp8vw4d0m25fb7` (`email`),
   UNIQUE KEY `UK_r43af9ap4edm43mmtq01oddj6` (`username`),
@@ -143,6 +144,40 @@ CREATE TABLE IF NOT EXISTS `operation_audit` (
   INDEX `ix_operation_audit_area_id` (`area`,`target_id`,`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- V018: Tour guide profile & unavailability tables
+CREATE TABLE IF NOT EXISTS `tour_guide_profile` (
+  `user_id` BIGINT NOT NULL,
+  `guide_code` VARCHAR(32) NOT NULL,
+  `full_name` VARCHAR(120) NOT NULL,
+  `license_no` VARCHAR(64) DEFAULT NULL,
+  `license_type` VARCHAR(16) DEFAULT NULL,
+  `license_expiry` DATE DEFAULT NULL,
+  `languages_json` JSON DEFAULT NULL,
+  `specialties` VARCHAR(500) DEFAULT NULL,
+  `public_phone` VARCHAR(30) DEFAULT NULL,
+  `avatar_url` VARCHAR(500) DEFAULT NULL,
+  `emergency_contact` VARCHAR(200) DEFAULT NULL,
+  `availability_status` VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
+  `notes` VARCHAR(1000) DEFAULT NULL,
+  `updated_at` DATETIME(6) NOT NULL,
+  PRIMARY KEY (`user_id`),
+  UNIQUE KEY `uk_tour_guide_profile_code` (`guide_code`),
+  KEY `ix_tour_guide_profile_status` (`availability_status`),
+  CONSTRAINT `fk_tour_guide_profile_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `guide_unavailability` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `user_id` BIGINT NOT NULL,
+  `start_at` DATETIME(6) NOT NULL,
+  `end_at` DATETIME(6) NOT NULL,
+  `reason` VARCHAR(500) DEFAULT NULL,
+  `status` VARCHAR(20) NOT NULL DEFAULT 'APPROVED',
+  PRIMARY KEY (`id`),
+  KEY `ix_guide_unavailability_user_dates` (`user_id`, `start_at`, `end_at`),
+  CONSTRAINT `fk_guide_unavailability_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- ============================================================
 -- SEED DATA: roles + V010
 -- ============================================================
@@ -153,6 +188,11 @@ INSERT INTO `roles` (`id`,`active`,`description`,`name`) VALUES (2,1,CONVERT(0x4
 INSERT INTO `roles` (`name`,`active`,`description`)
 SELECT 'Hướng dẫn viên', 1, 'Điểm danh trên các chuyến được phân công.'
 WHERE NOT EXISTS (SELECT 1 FROM `roles` WHERE `name`='Hướng dẫn viên');
+
+-- V018__hdv_permissions_and_guide_profile.sql: Operator role
+INSERT INTO `roles` (`name`,`active`,`description`)
+SELECT 'Điều hành viên', 1, 'Điều phối lịch khởi hành, quản lý hướng dẫn viên và duyệt báo cáo chuyến đi.'
+WHERE NOT EXISTS (SELECT 1 FROM `roles` WHERE `name`='Điều hành viên');
 
 -- ============================================================
 -- SEED DATA: permissions (72 base + V011 TOUR_GUIDE_OPERATE = 73)
@@ -235,6 +275,23 @@ INSERT INTO `permissions` (`code`,`name`,`api_path`,`method`,`module`)
 SELECT 'TOUR_GUIDE_OPERATE', 'Điểm danh chuyến được phân công', '/api/v1/booking/operations/departures/assigned', 'GET', 'OPERATIONS'
 WHERE NOT EXISTS (SELECT 1 FROM `permissions` WHERE `code`='TOUR_GUIDE_OPERATE');
 
+-- V018__hdv_permissions_and_guide_profile.sql: Operator permissions
+INSERT INTO `permissions` (`code`,`name`,`api_path`,`method`,`module`)
+SELECT 'GUIDES_READ', 'Xem danh sách và hồ sơ hướng dẫn viên', '/api/v1/auth/users/tour-guides', 'GET', 'OPERATIONS'
+WHERE NOT EXISTS (SELECT 1 FROM `permissions` WHERE `code`='GUIDES_READ');
+
+INSERT INTO `permissions` (`code`,`name`,`api_path`,`method`,`module`)
+SELECT 'GUIDES_MANAGE', 'Quản lý hồ sơ và lịch bận hướng dẫn viên', '/api/v1/auth/users/tour-guides', 'POST', 'OPERATIONS'
+WHERE NOT EXISTS (SELECT 1 FROM `permissions` WHERE `code`='GUIDES_MANAGE');
+
+INSERT INTO `permissions` (`code`,`name`,`api_path`,`method`,`module`)
+SELECT 'DEPARTURES_OPERATE', 'Điều hành lịch khởi hành và phân công hướng dẫn viên', '/api/v1/booking/operations/departures', 'PUT', 'OPERATIONS'
+WHERE NOT EXISTS (SELECT 1 FROM `permissions` WHERE `code`='DEPARTURES_OPERATE');
+
+INSERT INTO `permissions` (`code`,`name`,`api_path`,`method`,`module`)
+SELECT 'TRIP_REPORTS_REVIEW', 'Duyệt báo cáo chuyến đi', '/api/v1/booking/operations/departures/{departureId}/manifest/report/review', 'POST', 'OPERATIONS'
+WHERE NOT EXISTS (SELECT 1 FROM `permissions` WHERE `code`='TRIP_REPORTS_REVIEW');
+
 -- ============================================================
 -- SEED DATA: permission_role (base + admin backfill + V011)
 -- ============================================================
@@ -313,6 +370,13 @@ WHERE NOT EXISTS (SELECT 1 FROM `permission_role` pr WHERE pr.`permission_id`=p.
 INSERT INTO `permission_role` (`role_id`,`permission_id`)
 SELECT r.`id`, p.`id` FROM `roles` r JOIN `permissions` p ON p.`code`='TOUR_GUIDE_OPERATE'
 WHERE r.`name` IN ('Hướng dẫn viên','tour_guide')
+AND NOT EXISTS (SELECT 1 FROM `permission_role` pr WHERE pr.`role_id`=r.`id` AND pr.`permission_id`=p.`id`);
+
+-- V018__hdv_permissions_and_guide_profile.sql mapping for "Điều hành viên" (ONLY the 4 operator permissions)
+INSERT INTO `permission_role` (`role_id`,`permission_id`)
+SELECT r.`id`, p.`id` FROM `roles` r
+JOIN `permissions` p ON p.`code` IN ('GUIDES_READ','GUIDES_MANAGE','DEPARTURES_OPERATE','TRIP_REPORTS_REVIEW')
+WHERE r.`name`='Điều hành viên'
 AND NOT EXISTS (SELECT 1 FROM `permission_role` pr WHERE pr.`role_id`=r.`id` AND pr.`permission_id`=p.`id`);
 
 -- ============================================================

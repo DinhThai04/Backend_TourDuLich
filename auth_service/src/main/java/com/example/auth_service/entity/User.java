@@ -54,5 +54,9 @@ public class User {
     @Builder.Default
     private String provider = "LOCAL";
 
+    @Builder.Default
+    @Column(name = "must_change_password", nullable = false)
+    private boolean mustChangePassword = false;
+
 }
 

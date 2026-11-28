@@ -18,6 +18,7 @@ public class UserResponse {
     String address;
     RoleResponse role;
     boolean managementAllowed;
+    boolean mustChangePassword;
     com.example.auth_service.entity.UserStatus status;
    
 

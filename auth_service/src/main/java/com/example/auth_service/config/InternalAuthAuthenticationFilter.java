@@ -29,6 +29,9 @@ public class InternalAuthAuthenticationFilter extends OncePerRequestFilter {
                                     @NonNull FilterChain filterChain) throws ServletException, IOException {
 
         String path = request.getServletPath();
+        if (path == null || path.isEmpty()) {
+            path = request.getRequestURI();
+        }
         if (!path.startsWith("/internal/auth/")) {
             filterChain.doFilter(request, response);
             return;
