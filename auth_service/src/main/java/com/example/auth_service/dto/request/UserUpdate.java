@@ -22,6 +22,9 @@ public class UserUpdate {
     @jakarta.validation.constraints.Size(min=1,max=255,message="Địa chỉ phải từ 1 đến 255 ký tự")
     @jakarta.validation.constraints.Pattern(regexp="(?s).*\\S.*",message="Địa chỉ không được để trống")
     String address;
+    @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE)
+    @jakarta.validation.constraints.Past(message="Ngày sinh phải là ngày trong quá khứ")
+    java.time.LocalDate dateOfBirth;
     @jakarta.validation.constraints.Positive(message="Mã vai trò phải là số dương")
     Long roleId;
     public void setUsername(String value) { username=value==null?null:value.strip(); }

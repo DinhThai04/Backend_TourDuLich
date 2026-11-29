@@ -38,6 +38,9 @@ public class User {
 
     @Column
     private String address;
+
+    @Column(name = "date_of_birth")
+    private java.time.LocalDate dateOfBirth;
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "role_id")
     private Role role;

@@ -186,9 +186,10 @@ public class UserService {
             user.setUsername(req.getUsername());
         }
 
-        // Update phone và address nếu khác null
+        // Update phone, address và ngày sinh nếu khác null
         Optional.ofNullable(req.getPhone()).ifPresent(user::setPhone); 
         Optional.ofNullable(req.getAddress()).ifPresent(user::setAddress);
+        Optional.ofNullable(req.getDateOfBirth()).ifPresent(user::setDateOfBirth);
 
         // Update role nếu roleId khác null
         boolean roleChanged = false;

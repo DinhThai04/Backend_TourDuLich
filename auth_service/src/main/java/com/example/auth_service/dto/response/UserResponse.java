@@ -16,6 +16,7 @@ public class UserResponse {
     String avatar;
     String phone;
     String address;
+    java.time.LocalDate dateOfBirth;
     RoleResponse role;
     boolean managementAllowed;
     boolean mustChangePassword;
