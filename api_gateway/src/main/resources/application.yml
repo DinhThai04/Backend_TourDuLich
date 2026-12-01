@@ -21,7 +21,7 @@ app:
     # Tokens accepted within this window skip the per-request introspect round-trip.
     introspect-cache-seconds: ${AUTH_INTROSPECT_CACHE_SECONDS:10}
   cors:
-    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173}
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost,http://localhost:80,http://127.0.0.1,http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173}
   ai:
     traffic:
       creates-per-30-minutes: ${AI_CREATE_LIMIT:20}
@@ -37,6 +37,8 @@ app:
 spring:
   application:
     name: api-gateway
+  reactor:
+    context-propagation: auto
   cloud:
     gateway:
       httpclient:
@@ -85,7 +87,7 @@ spring:
         - id: admin-audit-logs
           uri: ${BOOKING_BASE_URL:${ORDER_BASE_URL:http://order-service:8081}}
           predicates:
-            - Path=${app.api-prefix}/admin/audit-logs,${app.api-prefix}/admin/audit-logs/{id}
+            - Path=${app.api-prefix}/admin/audit-logs,${app.api-prefix}/admin/audit-logs/actors,${app.api-prefix}/admin/audit-logs/{id}
           filters:
             - StripPrefix=3
             - PrefixPath=/booking/admin
@@ -150,6 +152,8 @@ spring:
             - StripPrefix=2
 
 management:
+  server:
+    port: ${MANAGEMENT_SERVER_PORT:8889}
   endpoints:
     web:
       exposure:

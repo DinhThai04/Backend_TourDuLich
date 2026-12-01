@@ -53,6 +53,8 @@ jwt:
   valid-duration: 3600 # in seconds; the frontend renews through /users/refresh on 401
   refreshable-duration: 72000 # in seconds
 app:
+  cookie:
+    secure: ${COOKIE_SECURE:false}
   auth:
     outbox:
       enabled: ${AUTH_OUTBOX_ENABLED:true}

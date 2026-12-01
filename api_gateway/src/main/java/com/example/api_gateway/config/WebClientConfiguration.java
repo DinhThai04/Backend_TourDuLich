@@ -39,11 +39,12 @@ public class WebClientConfiguration {
 
     @Bean
     CorsWebFilter corsWebFilter(
-            @Value("${app.cors.allowed-origins:http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173}")
+            @Value("${app.cors.allowed-origins:http://localhost,http://localhost:80,http://127.0.0.1,http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173}")
             String allowedOrigins) {
         CorsConfiguration corsConfiguration = new CorsConfiguration();
         corsConfiguration.setAllowedOrigins(Arrays.stream(allowedOrigins.split(","))
                 .map(String::trim).filter(origin -> !origin.isEmpty()).toList());
+        corsConfiguration.setAllowCredentials(true);
         // Internal mail dispatch is server-to-server, so the browser never needs its header.
         corsConfiguration.setAllowedHeaders(List.of("Authorization", "Content-Type", "Accept"));
         // 429 responses carry Retry-After; without this the browser hides it and clients retry at once.

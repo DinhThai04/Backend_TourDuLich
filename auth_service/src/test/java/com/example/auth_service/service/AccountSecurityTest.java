@@ -7,7 +7,6 @@ import com.example.auth_service.entity.*;
 import com.example.auth_service.mapper.*;
 import com.example.auth_service.repository.*;
 import com.example.auth_service.repository.httpclient.FileServiceClient;
-import com.corundumstudio.socketio.SocketIOServer;
 import org.junit.jupiter.api.*;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -30,12 +29,11 @@ class AccountSecurityTest {
         var users = mock(UserRepository.class);
         var reviews = mock(ReviewRepository.class);
         var mapper = mock(ReviewMapper.class);
-        var sockets = mock(SocketIOServer.class, RETURNS_DEEP_STUBS);
         var author = User.builder().id(2L).username("actual").build();
         when(users.lockForReview(2L)).thenReturn(Optional.of(author));
         var eligibility = mock(ReviewEligibility.class);
         when(eligibility.check(1L)).thenReturn(new com.example.auth_service.repository.httpclient.BookingReviewClient.Eligibility(true,"ok"));
-        var service = new ReviewService(reviews, mapper, sockets, users, eligibility,
+        var service = new ReviewService(reviews, mapper, users, eligibility,
                 mock(com.example.auth_service.repository.httpclient.TourCatalogClient.class),
                 new TransactionTemplate(mock(PlatformTransactionManager.class)));
         var request = new ReviewRequest();
