@@ -12,7 +12,6 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import com.corundumstudio.socketio.SocketIOServer;
 import com.example.auth_service.entity.Review;
 import com.example.auth_service.mapper.ReviewMapper;
 import com.example.auth_service.repository.ReviewRepository;
@@ -34,8 +33,7 @@ import static org.mockito.Mockito.when;
 class ReviewGroupedPagingTest {
     private final ReviewRepository repository = mock(ReviewRepository.class);
     private final TourCatalogClient catalog = mock(TourCatalogClient.class);
-    private final ReviewService service = new ReviewService(repository, mock(ReviewMapper.class),
-            mock(SocketIOServer.class), mock(UserRepository.class), mock(ReviewEligibility.class),
+    private final ReviewService service = new ReviewService(repository, mock(ReviewMapper.class), mock(UserRepository.class), mock(ReviewEligibility.class),
             catalog, new TransactionTemplate(mock(PlatformTransactionManager.class)));
 
     private void toursPage(long... tourIds) {

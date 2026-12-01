@@ -349,7 +349,7 @@ describe('Tier 1 — Area 1: Auth, Identity, RBAC & Reviews + Socket.IO (E2E-F01
     }
   });
 
-  it('T1-46 [E2E-F03]: Eligible customer creates review on completed departure and Socket.IO receives new_review', async () => {
+  it('T1-46 [E2E-F03]: Eligible customer submits a review, and approval publishes it over Socket.IO', async () => {
     const completed = await findCompletedDepartureWithPassenger(client, admin.token, { tourId: 1 });
     if (config.mode === 'mock') {
       assert.ok(completed, 'Expected completed departure in mock mode for T1-46');
@@ -384,6 +384,12 @@ describe('Tier 1 — Area 1: Auth, Identity, RBAC & Reviews + Socket.IO (E2E-F01
         json: { tourId: completed.departure.tourId, content: marker, rating: 5 },
       });
       assert.equal(rev.content, marker);
+      assert.equal(rev.moderationStatus, 'PENDING');
+      const publicFeed = await client.api(`/api/v1/auth/reviews/tour/${rev.tourId}`);
+      assert.ok(!publicFeed.result.some(item => item.id === rev.id));
+      await client.api(`/api/v1/auth/reviews/${rev.id}/moderation`, {
+        method: 'PATCH', token: admin.token, json: { status: 'APPROVED', expectedStatus: 'PENDING' },
+      });
       assert.equal(rev.rating, 5);
       const broadcast = await waitEvent;
       assert.equal(broadcast.content, marker);

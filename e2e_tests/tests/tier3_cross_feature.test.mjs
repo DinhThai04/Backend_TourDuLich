@@ -96,7 +96,7 @@ describe('Tier 3 — Cross-Feature Pairwise Integration Flows', () => {
     }, { label: 'T3-01 deliveries >= 1' });
   });
 
-  it('T3-02: Paid Booking -> Guide -> confirm-departure -> Attendance/Report -> Closeout -> Review + Socket.IO new_review', async () => {
+  it('T3-02: Paid Booking -> Guide -> confirm-departure -> Attendance/Report -> Closeout -> Review approval + Socket.IO new_review', async () => {
     const sock = new SocketIoClient(config.socketUrl);
     await sock.connect(5000);
 
@@ -132,7 +132,7 @@ describe('Tier 3 — Cross-Feature Pairwise Integration Flows', () => {
       assert.equal(opsResult.guardStatus, 409);
     }
 
-    // 3. Verify eligible review + real-time Socket.IO new_review broadcast on completed departure
+    // 3. Verify eligible review + approval-triggered Socket.IO new_review broadcast on completed departure
     const completed = opsResult.completed
       ? { departure: opsResult.departure, manifest: opsResult.manifest }
       : await findCompletedDepartureWithPassenger(client, admin.token);
@@ -168,6 +168,12 @@ describe('Tier 3 — Cross-Feature Pairwise Integration Flows', () => {
           json: { tourId: completed.departure.tourId, content: marker, rating: 5 },
         });
         assert.equal(rev.content, marker);
+        assert.equal(rev.moderationStatus, 'PENDING');
+        const publicFeed = await client.api(`/api/v1/auth/reviews/tour/${rev.tourId}`);
+        assert.ok(!publicFeed.result.some(item => item.id === rev.id));
+        await client.api(`/api/v1/auth/reviews/${rev.id}/moderation`, {
+          method: 'PATCH', token: admin.token, json: { status: 'APPROVED', expectedStatus: 'PENDING' },
+        });
         const broadcast = await waitPromise;
         assert.equal(broadcast.content, marker);
         sock.emit('leave_room', `tour_${completed.departure.tourId}`);

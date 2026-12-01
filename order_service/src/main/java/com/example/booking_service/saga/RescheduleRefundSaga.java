@@ -7,6 +7,7 @@ import com.example.booking_service.repository.httpclient.TourInternalClient;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -230,7 +231,8 @@ public class RescheduleRefundSaga {
 		}
 	}
 
-	@Scheduled(fixedDelay = 60000) // Check every minute
+	@Scheduled(fixedDelay = 60000)
+	@SchedulerLock(name = "order_reschedule_refund_saga_pending", lockAtMostFor = "PT2M", lockAtLeastFor = "PT5S")
 	@Transactional
 	public void processPendingSagas() {
 		var pendingSagas = jdbc.queryForList("""

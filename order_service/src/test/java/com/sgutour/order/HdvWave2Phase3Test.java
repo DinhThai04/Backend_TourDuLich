@@ -217,6 +217,41 @@ class HdvWave2Phase3Test {
     }
 
     @Test
+    void scheduleUsesActualDepartureAndCloseoutEvenWithoutAnAssignedGuide() {
+        jdbc.update("""
+                INSERT INTO departure_manifest(departure_id, actual_departure_at, completed_at)
+                VALUES (975, '2026-11-19 04:16:00', '2026-11-21 04:16:00'),
+                       (974, '2026-11-22 04:16:00', NULL)
+                """);
+        jdbc.update("""
+                INSERT INTO departure_incident(id, departure_id, reported_by, severity, category, title, description,
+                                               status, created_at, updated_at)
+                VALUES (1, 974, 77, 'MEDIUM', 'VEHICLE', 'Incident', 'Description',
+                        'ACKNOWLEDGED', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+                       (2, 974, 77, 'MEDIUM', 'VEHICLE', 'Resolved', 'Description',
+                        'RESOLVED', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                """);
+        when(access.admin()).thenReturn(true);
+        when(tours.getDeparturesBatch(any())).thenReturn(List.of(
+                Map.of("departureId", 975, "tourCode", "SGU-HDV-DEMO-COMP", "status", "OPEN",
+                        "startAt", "2026-11-19T04:16:00", "endAt", "2026-11-21T04:16:00"),
+                Map.of("departureId", 974, "tourCode", "SGU-HDV-DEMO-AWAIT", "status", "OPEN",
+                        "startAt", "2026-11-22T04:16:00", "endAt", "2026-11-23T20:16:00")));
+
+        assertThat(guideOps.schedule(null, null)).satisfiesExactly(
+                completed -> {
+                    assertThat(completed.tourCode()).isEqualTo("SGU-HDV-DEMO-COMP");
+                    assertThat(completed.phase()).isEqualTo("COMPLETED");
+                    assertThat(completed.guideAccountId()).isNull();
+                },
+                awaiting -> {
+                    assertThat(awaiting.tourCode()).isEqualTo("SGU-HDV-DEMO-AWAIT");
+                    assertThat(awaiting.phase()).isEqualTo("AWAITING_CLOSEOUT");
+                    assertThat(awaiting.openIncidents()).isEqualTo(1);
+                });
+    }
+
+    @Test
     void phase24_guideScheduleAndStats() {
         jdbc.update("INSERT INTO departure_manifest VALUES (10, '2026-11-26 18:00:00', 1, 'OK', 'COMPLETED', '2026-11-24 08:00:00', 1)");
         jdbc.update("INSERT INTO departure_guide_assignment VALUES (10, 77, 1, '2026-11-20 08:00:00', 'ACKNOWLEDGED', '2026-11-21 08:00:00', NULL)");

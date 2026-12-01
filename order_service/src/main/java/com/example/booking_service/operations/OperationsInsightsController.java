@@ -20,6 +20,11 @@ public class OperationsInsightsController {
         return ok(insights.report(from, through, tourId, region));
     }
 
+    @GetMapping("/recent-bookings")
+    public ApiResponse<?> recentBookings() {
+        return ok(insights.recentBookings());
+    }
+
     @GetMapping("/invoice-transactions/{bookingId}")
     public ApiResponse<?> invoiceTransactions(@PathVariable int bookingId) {
         return ok(insights.invoiceTransactions(bookingId));

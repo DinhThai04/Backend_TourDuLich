@@ -45,12 +45,10 @@ public class Tour {
     private int duration;
 
     @ManyToOne(fetch = FetchType.LAZY)
-    @BatchSize(size = 50)
     @JoinColumn(nullable = false, name = "departure_location_id")
     private Location departureLocation;
 
     @ManyToOne(fetch = FetchType.LAZY)
-    @BatchSize(size = 50)
     @JoinColumn(nullable = false, name = "destination_id")
     private Location destinationLocation;
 
@@ -58,7 +56,6 @@ public class Tour {
     private BigDecimal basePrice;
 
     @ManyToOne(fetch = FetchType.LAZY)
-    @BatchSize(size = 50)
     @JoinColumn(nullable = false, name = "vehicle_id")
     private Vehicle vehicle;
 

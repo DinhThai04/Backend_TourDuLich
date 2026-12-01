@@ -75,7 +75,6 @@ public class FileService implements AdviceMediaLookup {
 
         var fileInfo = fileRepository.store(file);
         var fileMgmt = fileMgmtMapper.toFileMgmt(fileInfo);
-        fileMgmt.setId(UUID.randomUUID().toString());
         fileMgmt.setOwnerId(UNASSIGNED_OWNER);
         fileMgmt.setTourId(DETACHED_TOUR_ID);
         fileMgmt.setLocationId(locationId);
@@ -236,7 +235,6 @@ public class FileService implements AdviceMediaLookup {
 
     private FileMgmt avatarRecord(String ownerId, FileInfo fileInfo) {
         var fileMgmt = fileMgmtMapper.toFileMgmt(fileInfo);
-        fileMgmt.setId(UUID.randomUUID().toString());
         fileMgmt.setOwnerId(ownerId);
         fileMgmt.setTourId(DETACHED_TOUR_ID);
         fileMgmt.setAvatarOwnerId(ownerId);
@@ -405,7 +403,6 @@ public class FileService implements AdviceMediaLookup {
                 }
                 var info = fileRepository.store(upload);
                 var record = fileMgmtMapper.toFileMgmt(info);
-                record.setId(UUID.randomUUID().toString());
                 record.setOwnerId(UNASSIGNED_OWNER);
                 record.setTourId(tourId);
                 record.setMd5Checksum(entry.getKey());

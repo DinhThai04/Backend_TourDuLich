@@ -13,6 +13,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.mail.MailAuthenticationException;
 import org.springframework.mail.MailParseException;
 import org.springframework.mail.MailPreparationException;
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -44,6 +45,7 @@ public class MailDeliveryWorker {
     }
 
     @Scheduled(fixedDelayString = "${app.mail.poll-delay-ms:5000}")
+    @SchedulerLock(name = "order_mail_delivery_poll", lockAtMostFor = "PT2M", lockAtLeastFor = "PT2S")
     public void poll() {
         if (!properties.isEnabled()) return;
         try {

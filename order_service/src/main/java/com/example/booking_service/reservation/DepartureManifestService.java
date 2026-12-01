@@ -1028,15 +1028,21 @@ public class DepartureManifestService {
     }
 
     private Phase phase(Schedule schedule, Closeout closeout) {
-        if (closeout.at() != null) return Phase.COMPLETED;
-        if ("CANCELLED".equals(schedule.status())) return Phase.CANCELLED;
-        if ("SUSPENDED".equals(schedule.status())) return Phase.INCIDENT;
-        if (!"OPEN".equals(schedule.status()) && !"REPLACEMENT_ONLY".equals(schedule.status())) return Phase.SCHEDULED;
-        var now = LocalDateTime.now(clock);
-        if (closeout.actualDepartureAt() != null)
-            return now.isBefore(schedule.returns()) ? Phase.IN_PROGRESS : Phase.AWAITING_CLOSEOUT;
-        if (!now.isBefore(schedule.departure())) return Phase.OVERDUE_UNCONFIRMED;
-        return now.isBefore(schedule.departure().minusMinutes(90)) ? Phase.SCHEDULED : Phase.BOARDING;
+        return resolvePhase(schedule.departure(), schedule.returns(), schedule.status(), closeout.at(),
+                closeout.actualDepartureAt(), LocalDateTime.now(clock));
+    }
+
+    static Phase resolvePhase(LocalDateTime start, LocalDateTime end, String status, LocalDateTime completedAt,
+                              LocalDateTime actualDeparture, LocalDateTime now) {
+        if (completedAt != null) return Phase.COMPLETED;
+        if ("CANCELLED".equals(status)) return Phase.CANCELLED;
+        if ("SUSPENDED".equals(status)) return Phase.INCIDENT;
+        if (start == null || end == null || (!"OPEN".equals(status) && !"REPLACEMENT_ONLY".equals(status))) {
+            return Phase.SCHEDULED;
+        }
+        if (actualDeparture != null) return now.isBefore(end) ? Phase.IN_PROGRESS : Phase.AWAITING_CLOSEOUT;
+        if (!now.isBefore(start)) return Phase.OVERDUE_UNCONFIRMED;
+        return now.isBefore(start.minusMinutes(90)) ? Phase.SCHEDULED : Phase.BOARDING;
     }
 
     private static ResponseStatusException conflict(String reason) {

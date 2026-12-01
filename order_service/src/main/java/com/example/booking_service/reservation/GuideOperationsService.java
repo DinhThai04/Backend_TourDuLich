@@ -23,7 +23,7 @@ public class GuideOperationsService {
                                String guideCode, String guideName,
                                Integer tourId, String tourCode, String tourName,
                                LocalDateTime startAt, LocalDateTime endAt,
-                               String assignmentStatus, String phase) {}
+                               String assignmentStatus, String phase, int openIncidents) {}
 
     public record GuideStatsItem(int guideId, int guideAccountId, String guideCode, String guideName,
                                  int totalAssigned, int acknowledgedCount, int declinedCount,
@@ -46,25 +46,33 @@ public class GuideOperationsService {
 
     public List<ScheduleItem> schedule(LocalDate from, LocalDate to) {
         requireOperatorOrGuideReader();
-        record Row(int departureId, int guideId, String status, LocalDateTime completedAt, LocalDateTime actualDepartureAt) {}
+        record Row(int departureId, Integer guideId, String status, LocalDateTime completedAt, LocalDateTime actualDepartureAt) {}
         var rows = jdbc.query("""
-                SELECT a.departure_id, a.guide_account_id, COALESCE(a.status, 'ASSIGNED') AS status,
+                SELECT d.departure_id, a.guide_account_id,
+                       CASE WHEN a.guide_account_id IS NOT NULL THEN COALESCE(a.status, 'ASSIGNED') END AS status,
                        m.completed_at, m.actual_departure_at
-                FROM departure_guide_assignment a
-                LEFT JOIN departure_manifest m ON m.departure_id = a.departure_id
-                ORDER BY a.departure_id DESC
+                FROM (
+                    SELECT departure_id FROM departure_guide_assignment
+                    UNION SELECT departure_id FROM departure_manifest
+                ) d
+                LEFT JOIN departure_guide_assignment a ON a.departure_id = d.departure_id
+                LEFT JOIN departure_manifest m ON m.departure_id = d.departure_id
+                ORDER BY d.departure_id DESC
                 """, (rs, idx) -> new Row(
                 rs.getInt("departure_id"),
-                rs.getInt("guide_account_id"),
+                rs.getObject("guide_account_id", Integer.class),
                 rs.getString("status"),
                 rs.getObject("completed_at", LocalDateTime.class),
                 rs.getObject("actual_departure_at", LocalDateTime.class)));
 
         var depIds = rows.stream().map(Row::departureId).distinct().toList();
-        var guideIds = rows.stream().map(Row::guideId).distinct().toList();
+        var guideIds = rows.stream().map(Row::guideId).filter(java.util.Objects::nonNull).distinct().toList();
         var depMap = depIds.isEmpty() ? Map.<Integer, Map<String, Object>>of() : fetchDeparturesBatch(depIds);
         var guideMap = guideIds.isEmpty() ? Map.<Integer, Map<String, Object>>of() : fetchGuidesBatch(guideIds);
 
+        var openIncidents = new HashMap<Integer, Integer>();
+        jdbc.query("SELECT departure_id, COUNT(*) AS cnt FROM departure_incident WHERE status IN ('OPEN', 'ACKNOWLEDGED') GROUP BY departure_id",
+                rs -> { openIncidents.put(rs.getInt("departure_id"), rs.getInt("cnt")); });
         LocalDateTime now = LocalDateTime.now(clock);
         var result = new ArrayList<ScheduleItem>();
         var seenDepartures = new java.util.HashSet<Integer>();
@@ -75,9 +83,9 @@ public class GuideOperationsService {
             LocalDateTime start = parseDate(dep, "startAt", "departureDate", "departure_date", "departure");
             LocalDateTime end = parseDate(dep, "endAt", "returnDate", "return_date", "returns");
             if (!matchesRange(start, end, from, to)) continue;
-            var guide = guideMap.getOrDefault(row.guideId(), Map.of());
+            var guide = row.guideId() == null ? Map.<String, Object>of() : guideMap.getOrDefault(row.guideId(), Map.of());
             String opStatus = firstStr(dep, "status", "operationalStatus", "operational_status");
-            String phase = computePhase(start, end, opStatus, row.completedAt(), row.actualDepartureAt(), now);
+            String phase = DepartureManifestService.resolvePhase(start, end, opStatus, row.completedAt(), row.actualDepartureAt(), now).name();
             Integer tourId = dep.get("tourId") instanceof Number n ? n.intValue() : null;
             result.add(new ScheduleItem(
                     row.departureId(),
@@ -91,7 +99,7 @@ public class GuideOperationsService {
                     start,
                     end,
                     row.status(),
-                    phase));
+                    phase, openIncidents.getOrDefault(row.departureId(), 0)));
         }
 
         // Also include unassigned open departures in [from, to] so dispatchers can assign guides directly
@@ -109,7 +117,7 @@ public class GuideOperationsService {
                     LocalDateTime end = parseDate(dep, "returnDate", "endAt", "return_date", "returns");
                     if (!matchesRange(start, end, from, to)) continue;
                     Integer tourId = dep.get("tourId") instanceof Number tid ? tid.intValue() : null;
-                    String phase = computePhase(start, end, opStatus, null, null, now);
+                    String phase = DepartureManifestService.resolvePhase(start, end, opStatus, null, null, now).name();
                     result.add(new ScheduleItem(
                             depId,
                             null,
@@ -122,7 +130,7 @@ public class GuideOperationsService {
                             start,
                             end,
                             null,
-                            phase));
+                            phase, openIncidents.getOrDefault(depId, 0)));
                 }
             }
         } catch (FeignException ignored) { }
@@ -274,16 +282,5 @@ public class GuideOperationsService {
             if (m.get(k) instanceof String s && !s.isBlank()) return s;
         }
         return null;
-    }
-
-    private static String computePhase(LocalDateTime start, LocalDateTime end, String status,
-                                       LocalDateTime completedAt, LocalDateTime actualDep, LocalDateTime now) {
-        if (completedAt != null) return "COMPLETED";
-        if ("CANCELLED".equals(status)) return "CANCELLED";
-        if ("SUSPENDED".equals(status)) return "INCIDENT";
-        if (start == null || end == null) return "SCHEDULED";
-        if (actualDep != null) return now.isBefore(end) ? "IN_PROGRESS" : "AWAITING_CLOSEOUT";
-        if (!now.isBefore(start)) return "OVERDUE_UNCONFIRMED";
-        return now.isBefore(start.minusMinutes(90)) ? "SCHEDULED" : "BOARDING";
     }
 }

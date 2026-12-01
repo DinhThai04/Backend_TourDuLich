@@ -1,5 +1,6 @@
 package com.example.booking_service.change;
 
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -16,6 +17,7 @@ public class ChangeDeadlineWorker {
     }
 
     @Scheduled(fixedDelayString = "${app.booking.change-deadline-poll-ms:60000}", initialDelay = 15000)
+    @SchedulerLock(name = "order_change_deadline_sweep", lockAtMostFor = "PT2M", lockAtLeastFor = "PT5S")
     public void sweep() {
         try {
             changes.rejectOverdueCustomerRequests();

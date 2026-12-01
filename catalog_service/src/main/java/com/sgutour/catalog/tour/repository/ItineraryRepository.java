@@ -18,7 +18,7 @@ public interface ItineraryRepository extends JpaRepository<Itinerary, Integer> {
 
     Itinerary findTopByTourIdOrderByDayNumberDesc(int tourId);
 
-    @Modifying
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("delete from Itinerary i where i.tour.id = :tourId")
     int deleteByTourId(@Param("tourId") int tourId);
 }

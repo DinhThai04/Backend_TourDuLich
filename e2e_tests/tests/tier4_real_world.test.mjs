@@ -59,7 +59,7 @@ after(async () => {
 });
 
 describe('Tier 4 — End-to-End Real-World Application Scenarios (Gateway + Nginx :80)', () => {
-  it('T4-01: Customer Journey via Nginx :80 — SPA -> Browse -> Book Adult+Child -> VNPay IPN -> Invoice -> Closeout -> Socket.IO Review', async () => {
+  it('T4-01: Customer Journey via Nginx :80 — SPA -> Browse -> Book Adult+Child -> VNPay IPN -> Invoice -> Closeout -> Review approval via Socket.IO', async () => {
     const edgeBase = config.frontendEnabled ? config.frontendUrl : config.gatewayUrl;
     if (config.frontendEnabled) {
       const spaHome = await client.raw('/', { method: 'GET', baseUrl: config.frontendUrl, verifyRequestId: false });
@@ -112,7 +112,7 @@ describe('Tier 4 — End-to-End Real-World Application Scenarios (Gateway + Ngin
     });
     assert.equal(futureElig.eligible, false);
 
-    // Complete past-due departure end-to-end and exercise real eligible review + Socket.IO new_review
+    // Complete past-due departure end-to-end and exercise real eligible review + approval-triggered Socket.IO new_review
     const opsResult = await completePastDueDepartureEndToEnd(client, admin.token);
     const completed = opsResult.completed
       ? { departure: opsResult.departure, manifest: opsResult.manifest }
@@ -149,6 +149,12 @@ describe('Tier 4 — End-to-End Real-World Application Scenarios (Gateway + Ngin
           json: { tourId: completed.departure.tourId, content, rating: 5 },
         });
         assert.equal(rev.content, content);
+        assert.equal(rev.moderationStatus, 'PENDING');
+        const publicFeed = await client.api(`/api/v1/auth/reviews/tour/${rev.tourId}`);
+        assert.ok(!publicFeed.result.some(item => item.id === rev.id));
+        await client.api(`/api/v1/auth/reviews/${rev.id}/moderation`, {
+          method: 'PATCH', token: admin.token, json: { status: 'APPROVED', expectedStatus: 'PENDING' },
+        });
         const ev = await waitEv;
         assert.equal(ev.content, content);
         sock.emit('leave_room', `tour_${completed.departure.tourId}`);

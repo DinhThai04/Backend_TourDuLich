@@ -10,6 +10,7 @@ import org.springframework.amqp.core.MessageProperties;
 import org.springframework.amqp.rabbit.connection.CorrelationData;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -33,6 +34,7 @@ public class OutboxPublisher {
     private static final int BATCH_SIZE = 100;
 
     @Scheduled(fixedDelayString = "${app.payment.outbox.poll-interval-ms:1000}")
+    @SchedulerLock(name = "order_payment_outbox_publish", lockAtMostFor = "PT2M", lockAtLeastFor = "PT1S")
     @Transactional
     public void publishPendingEvents() {
         List<Map<String, Object>> events = jdbc.queryForList("""

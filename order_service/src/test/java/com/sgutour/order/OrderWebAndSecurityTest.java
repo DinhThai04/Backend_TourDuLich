@@ -68,6 +68,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
                 "app.notification.internal-key=test-notify-key-32-chars-minimum",
                 "app.reporting.internal-key=test-report-key-32-chars-minimum",
                 "app.mail.internal-api-key=test-mail-dispatch-key-32-chars-min",
+                "app.ticket.qr-secret=test-qr-secret-key-32-chars-minimum",
                 "spring.main.banner-mode=off"
         })
 @AutoConfigureMockMvc

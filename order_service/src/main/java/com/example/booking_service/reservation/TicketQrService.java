@@ -48,7 +48,7 @@ public class TicketQrService {
             DepartureManifestService manifestService,
             ObjectMapper json,
             Clock clock,
-            @Value("${app.ticket.qr-secret:sgu-tour-dev-ticket-qr-secret-key-32b}") String secret) {
+            @Value("${app.ticket.qr-secret}") String secret) {
         this.jdbc = jdbc;
         this.access = access;
         this.manifestService = manifestService;

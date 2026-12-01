@@ -4,6 +4,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -36,6 +37,7 @@ public class AdminAuditOutboxPublisher {
     }
 
     @Scheduled(fixedDelayString = "${app.audit.outbox.poll-interval-ms:1000}")
+    @SchedulerLock(name = "order_admin_audit_outbox_publish", lockAtMostFor = "PT2M", lockAtLeastFor = "PT1S")
     public void publishPendingEvents() {
         List<Map<String, Object>> candidates = jdbc.queryForList("""
                 SELECT id, payload, status

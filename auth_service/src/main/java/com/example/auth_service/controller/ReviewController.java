@@ -19,6 +19,19 @@ import java.util.List;
 public class ReviewController {
 
     private final ReviewService reviewService;
+    private final com.example.auth_service.service.ReviewModerationService moderation;
+
+    public record ModerationRequest(
+            @jakarta.validation.constraints.NotNull com.example.auth_service.entity.Review.ModerationStatus status,
+            @jakarta.validation.constraints.NotNull com.example.auth_service.entity.Review.ModerationStatus expectedStatus) {}
+
+    @PatchMapping("/{reviewId}/moderation")
+    @org.springframework.security.access.prepost.PreAuthorize("hasAuthority('SGU_SUPER_ADMIN')")
+    public ApiResponse<Void> moderate(@PathVariable long reviewId, @jakarta.validation.Valid @RequestBody ModerationRequest request) {
+        moderation.update(reviewId, request.status(), request.expectedStatus());
+        return ApiResponse.<Void>builder().build();
+    }
+
 
     @GetMapping("/eligibility")
     public ResponseEntity<ApiResponse<com.example.auth_service.repository.httpclient.BookingReviewClient.Eligibility>> eligibility(@RequestParam long tourId) {
@@ -45,9 +58,10 @@ public class ReviewController {
     @org.springframework.security.access.prepost.PreAuthorize("@accountAccess.can('REVIEWS_GET_LIST')")
     public ApiResponse<List<ReviewGroupResponse>> getAllReViews(
             @RequestParam(required = false) Integer page,
-            @RequestParam(required = false) Integer size) {
+            @RequestParam(required = false) Integer size,
+            @RequestParam(required = false) Long tourId) {
         return ApiResponse.<List<ReviewGroupResponse>>builder()
-                .result(reviewService.getAllReviewsGroupedByTour(page, size))
+                .result(tourId == null ? reviewService.getAllReviewsGroupedByTour(page, size) : reviewService.getReviewsForModeration(tourId))
                 .build();
     }
 

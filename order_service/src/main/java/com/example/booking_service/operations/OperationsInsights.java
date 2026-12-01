@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -50,6 +51,30 @@ public class OperationsInsights {
 		require("BOOKINGS_GET_ALL");
 		require("INVOICES_GET_ALL");
 		return new OperationsReport(jdbc, tourClient, paymentClient, clock).read(from, through, tourId, region);
+	}
+
+	public List<Map<String, Object>> recentBookings() {
+		require("BOOKINGS_GET_ALL");
+		return jdbc.queryForList("""
+                WITH recent_bookings AS (
+                    SELECT id, account_id, tour_departure_id, status, created_at
+                    FROM booking ORDER BY created_at DESC, id DESC LIMIT 4
+                )
+				SELECT b.id AS id, b.account_id AS accountId, b.tour_departure_id AS departureId,
+				       b.status AS status, r.status AS reservationStatus, i.status AS invoiceStatus,
+				       COALESCE(s.total_amount, i.total_booking_tour_expense) AS totalAmount,
+                       c.passengerCount, c.adultCount, c.childCount, c.toddlerCount, c.infantCount
+				FROM recent_bookings b LEFT JOIN booking_reservation r ON r.booking_id=b.id
+				LEFT JOIN booking_price_snapshot s ON s.booking_id=b.id
+				LEFT JOIN invoice i ON i.booking_id=b.id AND ?
+                LEFT JOIN (
+                    SELECT booking_id, COUNT(*) AS passengerCount,
+                           SUM(CASE WHEN booking_type = 'ADULT' THEN 1 ELSE 0 END) AS adultCount, SUM(CASE WHEN booking_type = 'CHILD' THEN 1 ELSE 0 END) AS childCount,
+                           SUM(CASE WHEN booking_type = 'TODDLER' THEN 1 ELSE 0 END) AS toddlerCount, SUM(CASE WHEN booking_type = 'INFANT' THEN 1 ELSE 0 END) AS infantCount
+                    FROM customer JOIN recent_bookings b ON b.id = customer.booking_id GROUP BY booking_id
+                ) c ON c.booking_id=b.id
+				ORDER BY b.created_at DESC, b.id DESC
+				""", access.can("INVOICES_GET_ALL"));
 	}
 
 	public List<Map<String, Object>> invoiceTransactions(int bookingId) {
@@ -118,6 +143,7 @@ public class OperationsInsights {
 
 	@Scheduled(initialDelayString = "${app.operations.review-delay-ms:300000}",
 			   fixedDelayString = "${app.operations.review-delay-ms:300000}")
+	@SchedulerLock(name = "order_operations_insights_review", lockAtMostFor = "PT4M", lockAtLeastFor = "PT10S")
 	@Transactional(readOnly = true, timeout = 5)
 	public synchronized Review scheduledReview() {
 		var checkedAt = LocalDateTime.now(clock);

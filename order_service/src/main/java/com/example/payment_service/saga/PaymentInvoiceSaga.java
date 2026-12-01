@@ -4,6 +4,7 @@ import com.example.payment_service.outbox.OutboxPublisher;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -136,7 +137,8 @@ public class PaymentInvoiceSaga {
 
     }
 
-    @Scheduled(fixedDelay = 300000) // Check every 5 minutes
+    @Scheduled(fixedDelay = 300000)
+    @SchedulerLock(name = "order_payment_invoice_saga_check", lockAtMostFor = "PT4M", lockAtLeastFor = "PT10S")
     @Transactional
     public void checkStuckSagas() {
         LocalDateTime timeout = LocalDateTime.now().minusMinutes(10);

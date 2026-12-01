@@ -12,6 +12,9 @@ import com.example.auth_service.entity.Review;
 
 import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
+import jakarta.persistence.LockModeType;
+import org.springframework.data.jpa.repository.Lock;
 
 public interface ReviewRepository extends JpaRepository<Review, Long> {
     boolean existsByUserIdAndTourId(Long userId, Long tourId);
@@ -29,11 +32,22 @@ public interface ReviewRepository extends JpaRepository<Review, Long> {
 
     /** Public tour feed: bounded page, newest review first, authors only so pages stay full. */
     @EntityGraph(attributePaths = "user")
+    @Query("""
+            select r from Review r where r.tourId = :tourId and r.user is not null
+            and r.moderationStatus = APPROVED
+            order by r.id desc
+            """)
     Page<Review> findByTourIdAndUserIsNotNullOrderByIdDesc(Long tourId, Pageable pageable);
 
 
     @EntityGraph(attributePaths = "user")
+    @Query("""
+            select r from Review r where r.rating >= :minRating and r.user is not null
+            and r.moderationStatus = APPROVED
+            """)
     Page<Review> findByRatingGreaterThanEqual(int minRating, Pageable pageable);
 
-
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select r from Review r where r.id = :id")
+    Optional<Review> findForModeration(long id);
 }

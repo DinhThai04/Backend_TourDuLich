@@ -3,7 +3,6 @@ package com.example.auth_service.service;
 import com.example.auth_service.repository.*;
 import com.example.auth_service.repository.httpclient.TourCatalogClient;
 import com.example.auth_service.mapper.*;
-import com.corundumstudio.socketio.SocketIOServer;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -16,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class PublicReviewLimitTest {
     final ReviewRepository repository=mock(ReviewRepository.class);
     final UserRepository users=mock(UserRepository.class);
-    final ReviewService service=new ReviewService(repository,mock(ReviewMapper.class),mock(SocketIOServer.class),
+    final ReviewService service=new ReviewService(repository,mock(ReviewMapper.class),
             users,mock(ReviewEligibility.class),
             mock(TourCatalogClient.class),new TransactionTemplate(mock(PlatformTransactionManager.class)));
     @Test void invalidSizesNeverReachDatabase() {

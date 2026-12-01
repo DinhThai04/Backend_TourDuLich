@@ -302,7 +302,6 @@ public class TourService {
                     .orElseThrow(() -> new AppException(ErrorCode.TOUR_NOT_FOUND));
 
             tourDepartureService.assertTourHasNoHistory(id);
-            itineraryRepository.deleteByTourId(id);
             jdbc.update("DELETE FROM tour_image_ids WHERE tour_id=?", id);
             String eventId = UUID.randomUUID().toString();
             String payload = "{\"tourId\":" + id + "}";
@@ -321,7 +320,8 @@ public class TourService {
                             "Xóa lịch khởi hành thuộc tour", null, Map.of("tourId", id), Map.of("deleted", true));
                 }
             }
-            tourRepository.delete(tour);
+            itineraryRepository.deleteByTourId(id);
+            tourRepository.deleteById(id);
             if (events != null) {
                 events.publishEvent(new CatalogChangedEvent("tour.deleted:" + id));
             }

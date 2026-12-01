@@ -80,7 +80,7 @@ public class TourGuideDirectoryService {
                        p.emergency_contact, p.availability_status, p.notes, p.updated_at
                 FROM users u
                 JOIN roles r ON r.id = u.role_id
-                LEFT JOIN tour_guide_profile p ON p.user_id = u.id
+                INNER JOIN tour_guide_profile p ON p.user_id = u.id
                 WHERE (
                     (? IS NOT NULL AND u.id = ?)
                     OR (

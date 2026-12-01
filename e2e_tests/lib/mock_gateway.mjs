@@ -1606,7 +1606,7 @@ export async function startMockGateway(options = {}) {
     }
 
     if (method === 'GET' && relPath === '/auth/reviews/high-rating') {
-      return ok(res, reviews.filter((r) => r.rating >= 4));
+      return ok(res, reviews.filter((r) => r.rating >= 4 && (!r.moderationStatus || r.moderationStatus === 'APPROVED')));
     }
 
     if (method === 'GET' && relPath === '/auth/reviews/list') {
@@ -1621,7 +1621,7 @@ export async function startMockGateway(options = {}) {
 
     if (method === 'GET' && /^\/auth\/reviews\/tour\/(\d+)$/.test(relPath)) {
       const tid = Number(relPath.split('/').pop());
-      return ok(res, reviews.filter((r) => r.tourId === tid));
+      return ok(res, reviews.filter((r) => r.tourId === tid && (!r.moderationStatus || r.moderationStatus === 'APPROVED')));
     }
 
     function checkUserReviewEligibility(userId, tourId) {
@@ -1682,10 +1682,28 @@ export async function startMockGateway(options = {}) {
         content: String(body.content).trim(),
         rating: Number(body.rating),
         createdAt: new Date().toISOString(),
+        moderationStatus: 'PENDING',
       };
       reviews.unshift(review);
-      broadcastToRoom(`tour_${tid}`, 'new_review', review);
       return ok(res, review, 'Review created');
+    }
+
+
+    if (method === 'PATCH' && /^\/auth\/reviews\/\d+\/moderation$/.test(relPath)) {
+      if (!hasAuthority(authCtx, 'SGU_SUPER_ADMIN')) return err(res, 403, 1403, 'Forbidden');
+      const input = parseJson();
+      if (!['APPROVED', 'HIDDEN'].includes(input?.status)) return err(res, 400, 1400, 'Trạng thái không hợp lệ');
+      const id = Number(relPath.split('/')[3]);
+      const review = reviews.find(item => item.id === id);
+      if (!review) return err(res, 404, 1404, 'Không tìm thấy đánh giá');
+      if (review.moderationStatus === input.status) return ok(res, null);
+      if ((review.moderationStatus ?? 'APPROVED') !== input.expectedStatus)
+        return err(res, 409, 1409, 'Đánh giá vừa được cập nhật');
+      review.moderationStatus = input.status;
+      const approved = input.status === 'APPROVED';
+      broadcastToRoom(`tour_${review.tourId}`, approved ? 'new_review' : 'review_hidden',
+        approved ? review : { id: review.id, tourId: review.tourId });
+      return ok(res, null);
     }
 
     // ==================== CATALOG & SEARCH & FILE ====================

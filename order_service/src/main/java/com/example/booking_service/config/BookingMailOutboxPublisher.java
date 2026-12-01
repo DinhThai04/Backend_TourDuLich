@@ -4,6 +4,7 @@ import com.example.booking_service.config.NotificationMailClient;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -32,6 +33,7 @@ public class BookingMailOutboxPublisher {
     }
 
     @Scheduled(fixedDelayString = "${app.booking.outbox.poll-interval-ms:1000}")
+    @SchedulerLock(name = "order_booking_mail_outbox_publish", lockAtMostFor = "PT2M", lockAtLeastFor = "PT1S")
     public void publishPendingEvents() {
         List<Map<String, Object>> candidates = jdbc.queryForList("""
                 SELECT id, payload, status, attempts

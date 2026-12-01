@@ -63,12 +63,14 @@ record OperationsReport(JdbcTemplate jdbc, TourInternalClient tours, PaymentInte
             scheduleRefunds.computeIfAbsent(number(row, "booking_id").intValue(), ignored -> new ArrayList<>()).add(row);
         }
 
+        var tourBookings = new HashMap<Integer, Long>();
         var legacyCompleted = new LinkedHashMap<Integer, LocalDate>();
         var currentTime = LocalDateTime.now(clock);
         jdbc.query("""
-                SELECT b.id, b.status, b.created_at, b.tour_departure_id, r.status AS reservation_status,
+                SELECT b.id, b.status, b.created_at, b.tour_departure_id, r.status AS reservation_status, i.status AS invoice_status,
                        (SELECT COUNT(*) FROM customer c WHERE c.booking_id=b.id) AS seats
                 FROM booking b LEFT JOIN booking_reservation r ON r.booking_id=b.id
+                LEFT JOIN invoice i ON i.booking_id=b.id
                 WHERE b.created_at < ? OR b.created_at IS NULL
                 """, rs -> {
             int booking = rs.getInt("id");
@@ -80,6 +82,10 @@ record OperationsReport(JdbcTemplate jdbc, TourInternalClient tours, PaymentInte
             String status = rs.getString("status");
             if (inside(created, start, until)) {
                 add(totals, series, "bookings", created.toLocalDate(), 1, monthly);
+                if (departure != null && "CONFIRMED".equals(status)
+                        && ("PAID".equals(rs.getString("reservation_status")) || "PAID".equals(rs.getString("invoice_status")))) {
+                    tourBookings.merge(departure.tourId(), 1L, Long::sum);
+                }
                 if ("EXPIRED".equals(status)) add(totals, series, "expired", created.toLocalDate(), 1, monthly);
             }
             if ("CONFIRMED".equals(status) && departure != null) {
@@ -135,6 +141,12 @@ record OperationsReport(JdbcTemplate jdbc, TourInternalClient tours, PaymentInte
             return point;
         }).toList());
         result.put("granularity", monthly ? "MONTH" : "DAY");
+        result.put("topTours", tourBookings.entrySet().stream()
+                .sorted(Map.Entry.<Integer, Long>comparingByValue().reversed().thenComparing(Map.Entry.comparingByKey()))
+                .limit(4)
+                .map(entry -> Map.of("id", entry.getKey(), "title", catalogue.get(entry.getKey()).get("title"),
+                        "bookingCount", entry.getValue()))
+                .toList());
         result.put("tours", catalogue.values());
         return result;
     }

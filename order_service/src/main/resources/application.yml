@@ -83,7 +83,7 @@ app:
   reporting:
     internal-key: ${REPORTING_INTERNAL_KEY}
   ticket:
-    qr-secret: ${TICKET_QR_SECRET:sgu-tour-dev-ticket-qr-secret-key-32b}
+    qr-secret: ${TICKET_QR_SECRET}
   services:
     auth-base-url: ${app.auth.base-url}
     tour-base-url: ${APP_SERVICES_TOUR_BASE_URL:http://catalog-service:8082/tour}
