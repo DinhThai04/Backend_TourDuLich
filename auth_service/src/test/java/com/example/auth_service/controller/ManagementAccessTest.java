@@ -27,6 +27,7 @@ class ManagementAccessTest {
     @MockBean RoleService roleService;
     @MockBean PermissionService permissionService;
     @MockBean ReviewService reviewService;
+    @MockBean ReviewModerationService reviewModeration;
     @BeforeEach void setup() {
         for (long id : new long[]{1, 2, 3, 4, 5}) {
             var role = new Role(); role.setActive(true); role.setName(id == 3 ? "admin" : "staff");
@@ -59,6 +60,18 @@ class ManagementAccessTest {
                 .contentType(MediaType.APPLICATION_JSON).content("{\"tourId\":1,\"content\":\"ok\",\"rating\":6}"))
                 .andExpect(status().isBadRequest());
         verifyNoInteractions(reviewService);
+    }
+    @Test void onlySystemAdminCanModerateReviews() throws Exception {
+        var request = "{\"status\":\"HIDDEN\",\"expectedStatus\":\"APPROVED\"}";
+        mvc.perform(patch("/reviews/7/moderation").with(jwt().jwt(j -> j.subject("2")))
+                .contentType(MediaType.APPLICATION_JSON).content(request))
+                .andExpect(status().isForbidden());
+        verifyNoInteractions(reviewModeration);
+        mvc.perform(patch("/reviews/7/moderation").with(jwt().jwt(j -> j.subject("3"))
+                .authorities(new org.springframework.security.core.authority.SimpleGrantedAuthority("SGU_SUPER_ADMIN")))
+                .contentType(MediaType.APPLICATION_JSON).content(request))
+                .andExpect(status().isOk());
+        verify(reviewModeration).update(7L, Review.ModerationStatus.HIDDEN, Review.ModerationStatus.APPROVED);
     }
     @Test void uiEntryCannotDeleteUsersEvenWithLegacyAdminAuthority() throws Exception {
         mvc.perform(delete("/users/99").contentType(MediaType.APPLICATION_JSON).content("{\"reason\":\"test\"}").with(jwt().jwt(j -> j.subject("1"))

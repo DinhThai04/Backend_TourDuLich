@@ -17,6 +17,5 @@ RUN addgroup -S app && adduser -S -G app app \
 USER app
 
 EXPOSE 8080 8099
-# Heap mặc định 384m cho máy dev ~8 GB; override bằng JAVA_XMX khi chạy container
-# (xem docker-compose.yml). Đừng đặt lớn hơn RAM còn trống của host.
-ENTRYPOINT ["sh", "-c", "exec java -Xms64m -Xmx${JAVA_XMX:-384m} -XX:MaxMetaspaceSize=192m -Xss512k -XX:+ExitOnOutOfMemoryError -Dspring.jmx.enabled=false -Djava.security.egd=file:/dev/./urandom -jar app.jar"]
+# Heap mặc định 320m cho stack < 6 GB RAM; override bằng JAVA_XMX hoặc JAVA_OPTS trong docker-compose.yml.
+ENTRYPOINT ["sh", "-c", "exec java -Xms128m -Xmx${JAVA_XMX:-320m} -XX:+UseG1GC -XX:MaxMetaspaceSize=144m -Xss256k -XX:+ExitOnOutOfMemoryError -Dspring.jmx.enabled=false -Djava.security.egd=file:/dev/./urandom ${JAVA_OPTS:-} -jar app.jar"]

@@ -1,0 +1,53 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  - job_name: api-gateway
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["api-gateway:8889"]
+        labels:
+          service: api-gateway
+
+  - job_name: auth-service
+    metrics_path: /auth/actuator/prometheus
+    static_configs:
+      - targets: ["auth-service:8080"]
+        labels:
+          service: auth-service
+
+  - job_name: catalog-service
+    metrics_path: /actuator/prometheus
+    dns_sd_configs:
+      - names: ["catalog-service"]
+        type: A
+        port: 8082
+    relabel_configs:
+      - target_label: service
+        replacement: catalog-service
+
+  - job_name: order-service
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["order-service:8081"]
+        labels:
+          service: order-service
+
+  - job_name: ai-service
+    metrics_path: /ai/actuator/prometheus
+    static_configs:
+      - targets: ["ai-service:8091"]
+        labels:
+          service: ai-service
+
+  - job_name: rabbitmq
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["rabbitmq:15692"]
+        labels:
+          service: rabbitmq

@@ -1,0 +1,130 @@
+server:
+  port: 8082
+  servlet:
+    context-path: /
+
+spring:
+  config:
+    import: "optional:file:./.local/catalog_service.properties,optional:file:../.local/catalog_service.properties,optional:file:./Backend_TourDuLich/.local/catalog_service.properties"
+  application:
+    name: catalog-service
+  jackson:
+    deserialization:
+      accept-float-as-int: false
+  data:
+    web:
+      pageable:
+        max-page-size: 50
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 5000
+      database: 0
+      client-type: lettuce
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USERNAME:guest}
+    password: ${RABBITMQ_PASSWORD:guest}
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    template:
+      mandatory: true
+    listener:
+      simple:
+        default-requeue-rejected: false
+  servlet:
+    multipart:
+      max-file-size: 5MB
+      max-request-size: 26MB
+  datasource:
+    url: "${DB_URL:jdbc:mysql://localhost:3306/sgu_catalog}"
+    driver-class-name: "com.mysql.cj.jdbc.Driver"
+    username: ${DB_USERNAME:sgu_catalog_user}
+    password: ${DB_PASSWORD}
+    hikari:
+      maximum-pool-size: ${DB_POOL_MAX:15}
+      minimum-idle: ${DB_POOL_MIN:2}
+      connection-timeout: ${DB_POOL_TIMEOUT_MS:10000}
+      idle-timeout: 300000
+      max-lifetime: 1800000
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: none
+    show-sql: false
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.MySQLDialect
+        jdbc.lob.non_contextual_creation: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
+  endpoint:
+    health:
+      show-details: when-authorized
+      probes:
+        enabled: true
+  metrics:
+    tags:
+      application: ${spring.application.name}
+  tracing:
+    sampling:
+      probability: ${TRACING_SAMPLING_PROBABILITY:1.0}
+  zipkin:
+    tracing:
+      endpoint: ${ZIPKIN_ENDPOINT:http://zipkin:9411/api/v2/spans}
+
+jwt:
+  signerKey: ${JWT_SIGNER_KEY}
+
+cloudinary:
+  cloud-name: ${CLOUDINARY_CLOUD_NAME:}
+  api-key: ${CLOUDINARY_API_KEY:}
+  api-secret: ${CLOUDINARY_API_SECRET:}
+
+app:
+  auth:
+    base-url: ${AUTH_SERVICE_BASE_URL:http://auth-service:8080/auth}
+    internal-key: ${AUTH_INTERNAL_KEY:}
+    connect-timeout: ${AUTH_CONNECT_TIMEOUT:2s}
+    read-timeout: ${AUTH_READ_TIMEOUT:3s}
+  internal:
+    api-key: ${INTERNAL_API_KEY:}
+  tour:
+    internal:
+      internal-key: ${TOUR_INTERNAL_KEY:${INTERNAL_API_KEY:}}
+    outbox:
+      enabled: ${TOUR_OUTBOX_ENABLED:true}
+      poll-interval-ms: ${TOUR_OUTBOX_POLL_INTERVAL_MS:1000}
+  pricing:
+    internal:
+      internal-key: ${PRICING_INTERNAL_KEY:${INTERNAL_API_KEY:}}
+  file:
+    internal:
+      internal-key: ${FILE_INTERNAL_KEY:${INTERNAL_API_KEY:}}
+    downloads-per-minute: ${FILE_DOWNLOADS_PER_MINUTE:60}
+  search:
+    internal:
+      internal-key: ${SEARCH_INTERNAL_KEY:${INTERNAL_API_KEY:}}
+    fulltext-enabled: ${SEARCH_FULLTEXT_ENABLED:true}
+  audit:
+    outbox:
+      enabled: ${AUDIT_OUTBOX_ENABLED:true}
+      poll-interval-ms: ${AUDIT_OUTBOX_POLL_INTERVAL_MS:1000}
+      delivery: ${AUDIT_OUTBOX_DELIVERY:rabbit}
+  catalog:
+    internal-key: ${CATALOG_INTERNAL_KEY:}
+  tour-cache:
+    random-ttl-ms: ${TOUR_RANDOM_TTL_MS:0}
+  tour-images:
+    snapshot-file: ${TOUR_IMAGE_SNAPSHOT_FILE:data/tour-images.json}
+    refresh-delay-ms: 5000
+    refresh-interval-ms: ${TOUR_IMAGE_REFRESH_INTERVAL_MS:300000}
+  booking:
+    sales-cutoff: ${BOOKING_SALES_CUTOFF:PT4H}
+  shedlock:
+    enabled: ${SHEDLOCK_ENABLED:true}

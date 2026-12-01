@@ -1,27 +1,18 @@
-# Chạy toàn bộ hệ thống, tại thư mục Backend_TourDuLich (frontend là repo anh em
-# ../Frontend_TourDuLich nên cần checkout cả hai cạnh nhau):
-#   docker compose up -d --build
-# Kèm tìm kiếm (Elasticsearch + Redis + search-service):
-#   export CATALOG_INTERNAL_KEY=<chuỗi ≥32 ký tự>   # cùng key cho tour/auth/search
-#   docker compose --profile search up -d --build
-# Kèm trợ lý AI:
-#   docker compose --profile ai up -d --build
-# Kèm n8n cho workflow mail (gọi backend bằng tên service trong mạng compose):
-#   docker compose --profile mail up -d n8n
+# =============================================================================
+# SGU Tour — Production-Ready Consolidated Stack (Hướng 2: < 6 GB RAM)
+# 5 Services (catalog-service ×2 replicas HA) + 1 MySQL 8.4 (3 isolated schemas)
+# + Redis + RabbitMQ Management + Full Observability (Prometheus, Grafana, Zipkin, Loki, Promtail)
+# NO Elasticsearch, NO n8n.
 #
-# MySQL 8.4 chạy trong Compose, tự import SQL khi volume mới/trống.
-# Không cần XAMPP hay MySQL Workbench. Các biến bí mật
-# (JWT_SIGNER_KEY, VNPAY_HASH_SECRET, CLOUDINARY_*) được đọc từ
-# .local/*.properties của repo backend, gắn vào /app/.local của từng container,
-# DB_PASSWORD lấy từ MYSQL_PASSWORD trong .env; mặc định chỉ cho local/demo.
+# Quick start (from Backend_TourDuLich/, with ../Frontend_TourDuLich alongside):
+#   cp .env.example .env   # fill real secrets before running
+#   docker compose up -d --build
+# =============================================================================
 name: sgu-tour
 
-x-backend: &backend
+x-common: &common
   restart: unless-stopped
-  # Give in-flight mail/settlement work time to finish instead of a SIGKILL on `down`.
   stop_grace_period: 30s
-  extra_hosts:
-    - "host.docker.internal:host-gateway"
   logging: &logging
     driver: json-file
     options:
@@ -32,559 +23,507 @@ x-health: &health
   interval: 15s
   timeout: 5s
   retries: 12
-  start_period: 90s
+  start_period: 60s
 
-x-db-env: &db-env
-  DB_URL: jdbc:mysql://mysql:3306/dbtour_v2?allowPublicKeyRetrieval=true&useSSL=false&connectionTimeZone=Asia/Ho_Chi_Minh
-  SPRING_DATASOURCE_USERNAME: sgu_tour
-  DB_PASSWORD: ${MYSQL_PASSWORD:-sgu-tour-local-only}
-  DB_POOL_MAX: ${DB_POOL_MAX:-10}
-  DB_POOL_MIN: ${DB_POOL_MIN:-2}
-  DB_POOL_TIMEOUT_MS: ${DB_POOL_TIMEOUT_MS:-10000}
+x-java-common: &java-common
+  JWT_SIGNER_KEY: ${JWT_SIGNER_KEY:?Set JWT_SIGNER_KEY}
+  TRACING_SAMPLING_PROBABILITY: ${TRACING_SAMPLING_PROBABILITY:-0.2}
+  ZIPKIN_ENDPOINT: http://zipkin:9411/api/v2/spans
+  LOGGING_PATTERN_LEVEL: "%5p [%X{traceId:-},%X{spanId:-}]"
+  TZ: Asia/Ho_Chi_Minh
 
-x-java-env: &java-env
-  # Một biến duy nhất cho mọi container Java. Heap mặc định nằm trong Dockerfile:
-  # gateway/payment/pricing/invoice 256m, booking 320m, auth/tour/file/search/AI 384m
-  # (khoảng 3,2 GB cho cả stack, vừa máy dev 8 GB). Để trống giữ mặc định;
-  # máy nhiều RAM đặt JAVA_XMX=512m hoặc 1g nhưng phải chừa RAM cho OS/MySQL.
-  JAVA_XMX: ${JAVA_XMX:-}
-  JWT_SIGNER_KEY: ${JWT_SIGNER_KEY:-sgu-tour-local-dev-signing-key-2026}
+x-rabbit-env: &rabbit-env
   SPRING_RABBITMQ_HOST: rabbitmq
   SPRING_RABBITMQ_PORT: "5672"
-  SPRING_RABBITMQ_USERNAME: sgu_user
-  SPRING_RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-sgu-tour-rabbit-local-only}
+  SPRING_RABBITMQ_USERNAME: sgu_app
+  SPRING_RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD}
   SPRING_RABBITMQ_VIRTUAL_HOST: sgu_vhost
+  RABBITMQ_HOST: rabbitmq
+  RABBITMQ_PORT: "5672"
+  RABBITMQ_USERNAME: sgu_app
+  RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD}
 
-# Only datasource services inherit this dependency. Gateway has its own health dependencies.
-x-database-client: &database-client
-  depends_on:
-    mysql:
-      condition: service_healthy
-    rabbitmq:
-      condition: service_healthy
+x-db-deps: &db-deps
+  mysql:
+    condition: service_healthy
+  rabbitmq:
+    condition: service_healthy
 
 services:
-  rabbitmq-volume-init:
-    image: alpine:3.20
-    user: "0:0"
-    command: ["sh", "-ec", "if [ ! -e /var/lib/rabbitmq/.volume-initialized ]; then chown -R 100:101 /var/lib/rabbitmq; touch /var/lib/rabbitmq/.volume-initialized; chown 100:101 /var/lib/rabbitmq/.volume-initialized; fi"]
-    volumes:
-      - rabbitmq_data:/var/lib/rabbitmq
-    restart: "no"
-    network_mode: none
-    cap_drop:
-      - ALL
-    cap_add:
-      - CHOWN
-      - DAC_OVERRIDE
-
-  rabbitmq:
-    depends_on:
-      rabbitmq-volume-init:
-        condition: service_completed_successfully
-    image: rabbitmq:3.13-management-alpine
-    restart: unless-stopped
-    logging: *logging
-    environment:
-      RABBITMQ_DEFAULT_USER: sgu_user
-      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-sgu-tour-rabbit-local-only}
-      RABBITMQ_DEFAULT_VHOST: sgu_vhost
-    volumes:
-      - rabbitmq_data:/var/lib/rabbitmq
-    healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      start_period: 30s
-
+  # ---------------------------------------------------------------------------
+  # Data & Messaging Infrastructure
+  # ---------------------------------------------------------------------------
   mysql:
+    <<: *common
     image: mysql:8.4
-    restart: unless-stopped
-    logging: *logging
+    command:
+      - "--character-set-server=utf8mb4"
+      - "--collation-server=utf8mb4_unicode_ci"
+      - "--default-time-zone=+07:00"
+      - "--innodb-buffer-pool-size=512M"
+      - "--max-connections=180"
+      - "--performance-schema=OFF"
     environment:
-      MYSQL_DATABASE: sgu_auth
-      MYSQL_USER: sgu_tour
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-sgu-tour-local-only}
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-sgu-tour-root-local-only}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD}
+      MYSQL_AUTH_PASSWORD: ${MYSQL_AUTH_PASSWORD:?Set MYSQL_AUTH_PASSWORD}
+      MYSQL_CATALOG_PASSWORD: ${MYSQL_CATALOG_PASSWORD:?Set MYSQL_CATALOG_PASSWORD}
+      MYSQL_ORDER_PASSWORD: ${MYSQL_ORDER_PASSWORD:?Set MYSQL_ORDER_PASSWORD}
       TZ: Asia/Ho_Chi_Minh
-    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci", "--default-time-zone=+07:00"]
     ports:
-      # Separate port avoids colliding with XAMPP on 3306. Workbench is optional.
       - "127.0.0.1:${MYSQL_PORT:-3307}:3306"
     volumes:
       - mysql_data:/var/lib/mysql
-      - ./data_seed/init-multi-db.sql:/docker-entrypoint-initdb.d/01-init-multi-db.sql:ro
-      - ./data_seed/microservices/sgu_auth.sql:/docker-entrypoint-initdb.d/sql/sgu_auth.sql:ro
-      - ./data_seed/microservices/sgu_booking.sql:/docker-entrypoint-initdb.d/sql/sgu_booking.sql:ro
-      - ./data_seed/microservices/sgu_payment.sql:/docker-entrypoint-initdb.d/sql/sgu_payment.sql:ro
-      - ./data_seed/microservices/sgu_pricing.sql:/docker-entrypoint-initdb.d/sql/sgu_pricing.sql:ro
-      - ./data_seed/microservices/sgu_tour.sql:/docker-entrypoint-initdb.d/sql/sgu_tour.sql:ro
-      - ./data_seed/microservices/sgu_file.sql:/docker-entrypoint-initdb.d/sql/sgu_file.sql:ro
-      - ./data_seed/microservices/sgu_invoice.sql:/docker-entrypoint-initdb.d/sql/sgu_invoice.sql:ro
-      - ./data_seed/microservices/sgu_notification.sql:/docker-entrypoint-initdb.d/sql/sgu_notification.sql:ro
-      - ./data_seed/microservices/sgu_reporting.sql:/docker-entrypoint-initdb.d/sql/sgu_reporting.sql:ro
-      - ./data_seed/migrations/V013__admin_audit_metadata.sql:/docker-entrypoint-initdb.d/sql/V013__admin_audit_metadata.sql:ro
-      - ./data_seed/migrations/V014__pricing_audit_outbox.sql:/docker-entrypoint-initdb.d/sql/V014__pricing_audit_outbox.sql:ro
-      - ./data_seed/admin-audit-init.sql:/docker-entrypoint-initdb.d/02-admin-audit-init.sql:ro
+      - ./data_seed/consolidated/01_sgu_auth.sql:/docker-entrypoint-initdb.d/01-sgu-auth.sql:ro
+      - ./data_seed/consolidated/02_sgu_catalog.sql:/docker-entrypoint-initdb.d/02-sgu-catalog.sql:ro
+      - ./data_seed/consolidated/03_sgu_order.sql:/docker-entrypoint-initdb.d/03-sgu-order.sql:ro
+      - ./data_seed/provision-consolidated-users.sh:/docker-entrypoint-initdb.d/04-users.sh:ro
     healthcheck:
-      # A real TCP query runs only after initdb, and verifies the seed completed.
-      test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_PASSWORD mysql --protocol=TCP -h 127.0.0.1 -u sgu_tour -D sgu_auth --skip-column-names -e 'SELECT COUNT(*) FROM users' >/dev/null"]
+      test:
+        - "CMD-SHELL"
+        - "MYSQL_PWD=\"$$MYSQL_ORDER_PASSWORD\" mysql --protocol=tcp -h127.0.0.1 -u sgu_order_user sgu_order -Nse 'SELECT 1 FROM booking LIMIT 1'"
       interval: 10s
       timeout: 5s
       retries: 30
       start_period: 90s
-    stop_grace_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 896m
 
+  redis:
+    <<: *common
+    image: redis:7.2-alpine
+    command:
+      - "redis-server"
+      - "--appendonly"
+      - "yes"
+      - "--maxmemory"
+      - "128mb"
+      - "--maxmemory-policy"
+      - "allkeys-lru"
+      - "--requirepass"
+      - "${REDIS_PASSWORD:?Set REDIS_PASSWORD}"
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?Set REDIS_PASSWORD}
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -qx PONG"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          memory: 192m
+
+  rabbitmq:
+    <<: *common
+    image: rabbitmq:3.13-management-alpine
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: sgu_app
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD}
+      RABBITMQ_DEFAULT_VHOST: sgu_vhost
+    ports:
+      - "127.0.0.1:${RABBITMQ_PORT:-5672}:5672"
+      - "127.0.0.1:${RABBITMQ_UI_PORT:-15672}:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+      - ./observability/rabbitmq/enabled_plugins:/etc/rabbitmq/enabled_plugins:ro
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 384m
+
+  # ---------------------------------------------------------------------------
+  # 5 Consolidated Microservices
+  # ---------------------------------------------------------------------------
   auth-service:
-    <<: [*backend, *database-client]
+    <<: *common
     build: ./auth_service
     image: sgu-tour/auth-service
+    depends_on: *db-deps
     environment:
-      <<: *java-env
-      REPORTING_INTERNAL_KEY: ${REPORTING_INTERNAL_KEY:-}
-      APP_AUDIT_OUTBOX_ENABLED: "true"
-      DB_URL: jdbc:mysql://mysql:3306/sgu_auth?allowPublicKeyRetrieval=true&useSSL=false&connectionTimeZone=Asia/Ho_Chi_Minh
-      SPRING_DATASOURCE_USERNAME: sgu_tour
-      DB_PASSWORD: ${MYSQL_PASSWORD:-sgu-tour-local-only}
+      <<: [*java-common, *rabbit-env]
+      JAVA_XMX: ${AUTH_JAVA_XMX:-384m}
+      DB_URL: "jdbc:mysql://mysql:3306/sgu_auth?allowPublicKeyRetrieval=true&sslMode=DISABLED&connectionTimeZone=Asia/Ho_Chi_Minh"
+      DB_USERNAME: sgu_auth_user
+      DB_PASSWORD: ${MYSQL_AUTH_PASSWORD:?Set MYSQL_AUTH_PASSWORD}
       DB_POOL_MAX: ${DB_POOL_MAX:-10}
       DB_POOL_MIN: ${DB_POOL_MIN:-2}
-      DB_POOL_TIMEOUT_MS: ${DB_POOL_TIMEOUT_MS:-10000}
-      APP_SERVICES_FILE_BASE_URL: http://file-service:8087
-      APP_SERVICES_TOUR_BASE_URL: http://tour-service:8086/tour
-      APP_SERVICES_BOOKING_BASE_URL: http://booking-service:8081/booking
-      AUTH_INTERNAL_KEY: ${AUTH_INTERNAL_KEY:-}
-      BOOKING_INTERNAL_KEY: ${BOOKING_INTERNAL_KEY:-}
-      FILE_INTERNAL_KEY: ${FILE_INTERNAL_KEY:-}
-      # Bulk catalogue feed is internal; must equal tour-service CATALOG_INTERNAL_KEY.
-      CATALOG_INTERNAL_KEY: ${CATALOG_INTERNAL_KEY:-}
-      # Phải trùng client id mà frontend dùng lúc build, nếu không Google trả token
-      # cho audience khác và bước verify sẽ từ chối.
-      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-1079158114391-reid5167l6roke0h5grjelgqaivohlcq.apps.googleusercontent.com}
-    volumes:
-      - ./.local:/app/.local:ro
+      APP_AUDIT_OUTBOX_ENABLED: "true"
+      AUTH_INTERNAL_KEY: ${AUTH_INTERNAL_KEY:?Set AUTH_INTERNAL_KEY}
+      BOOKING_INTERNAL_KEY: ${BOOKING_INTERNAL_KEY:?Set BOOKING_INTERNAL_KEY}
+      PAYMENT_INTERNAL_KEY: ${PAYMENT_INTERNAL_KEY:?Set PAYMENT_INTERNAL_KEY}
+      TICKET_QR_SECRET: ${TICKET_QR_SECRET:?Set TICKET_QR_SECRET}
+      INVOICE_INTERNAL_KEY: ${INVOICE_INTERNAL_KEY:?Set INVOICE_INTERNAL_KEY}
+      NOTIFICATION_INTERNAL_KEY: ${NOTIFICATION_INTERNAL_KEY:?Set NOTIFICATION_INTERNAL_KEY}
+      REPORTING_INTERNAL_KEY: ${REPORTING_INTERNAL_KEY:?Set REPORTING_INTERNAL_KEY}
+      TOUR_INTERNAL_KEY: ${TOUR_INTERNAL_KEY:?Set TOUR_INTERNAL_KEY}
+      FILE_INTERNAL_KEY: ${FILE_INTERNAL_KEY:?Set FILE_INTERNAL_KEY}
+      CATALOG_INTERNAL_KEY: ${CATALOG_INTERNAL_KEY:?Set CATALOG_INTERNAL_KEY}
+      CATALOG_BASE_URL: http://catalog-service:8082
+      ORDER_BASE_URL: http://order-service:8081
+      APP_SERVICES_BOOKING_BASE_URL: http://order-service:8081/booking
+      APP_SERVICES_PAYMENT_BASE_URL: http://order-service:8081/payment
+      APP_SERVICES_INVOICE_BASE_URL: http://order-service:8081/invoice
+      APP_SERVICES_NOTIFICATION_BASE_URL: http://order-service:8081/notification
+      REPORTING_BASE_URL: http://order-service:8081/reporting
+      APP_SERVICES_TOUR_BASE_URL: http://catalog-service:8082/tour
+      APP_SERVICES_FILE_BASE_URL: http://catalog-service:8082
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      SOCKET_ALLOWED_ORIGINS: ${SOCKET_ALLOWED_ORIGINS:-http://localhost,http://127.0.0.1,http://localhost:5173}
     ports:
-      # Socket.IO dùng chung cổng với auth-service; nginx proxy nội bộ khi chạy Docker.
-      # Chỉ bind loopback vì 8099 là cổng phụ bỏ qua gateway; mở ra LAN sẽ né được
-      # rate-limit/CORS của gateway. Trong compose nginx vẫn gọi auth-service:8099.
-      - "127.0.0.1:8099:8099"
+      - "127.0.0.1:${SOCKET_IO_PORT:-8099}:8099"
     healthcheck:
-      test: ["CMD-SHELL", "nc -z 127.0.0.1 8080"]
       <<: *health
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/auth/actuator/health && nc -z 127.0.0.1 8099"]
+    deploy:
+      resources:
+        limits:
+          memory: 640m
 
-  booking-service:
-    <<: [*backend, *database-client]
-    build: ./booking_service
-    image: sgu-tour/booking-service
+  catalog-service:
+    <<: *common
+    build: ./catalog_service
+    image: sgu-tour/catalog-service
+    depends_on:
+      <<: *db-deps
+      redis:
+        condition: service_healthy
     environment:
-      <<: *java-env
-      REPORTING_INTERNAL_KEY: ${REPORTING_INTERNAL_KEY:-}
-      REPORTING_ENABLED: ${REPORTING_ENABLED:-true}
-      APP_AUDIT_OUTBOX_ENABLED: "true"
-      DB_URL: jdbc:mysql://mysql:3306/sgu_booking?allowPublicKeyRetrieval=true&useSSL=false&connectionTimeZone=Asia/Ho_Chi_Minh
-      SPRING_DATASOURCE_USERNAME: sgu_tour
-      DB_PASSWORD: ${MYSQL_PASSWORD:-sgu-tour-local-only}
+      <<: [*java-common, *rabbit-env]
+      JAVA_XMX: ${CATALOG_JAVA_XMX:-384m}
+      DB_URL: "jdbc:mysql://mysql:3306/sgu_catalog?allowPublicKeyRetrieval=true&sslMode=DISABLED&connectionTimeZone=Asia/Ho_Chi_Minh"
+      DB_USERNAME: sgu_catalog_user
+      DB_PASSWORD: ${MYSQL_CATALOG_PASSWORD:?Set MYSQL_CATALOG_PASSWORD}
+      DB_POOL_MAX: ${CATALOG_DB_POOL_MAX:-12}
+      DB_POOL_MIN: ${DB_POOL_MIN:-2}
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      SPRING_DATA_REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD}
+      SHEDLOCK_ENABLED: "true"
+      SEARCH_FULLTEXT_ENABLED: "true"
+      AUTH_SERVICE_BASE_URL: http://auth-service:8080/auth
+      AUTH_INTERNAL_KEY: ${AUTH_INTERNAL_KEY:?Set AUTH_INTERNAL_KEY}
+      TOUR_INTERNAL_KEY: ${TOUR_INTERNAL_KEY:?Set TOUR_INTERNAL_KEY}
+      PRICING_INTERNAL_KEY: ${PRICING_INTERNAL_KEY:?Set PRICING_INTERNAL_KEY}
+      FILE_INTERNAL_KEY: ${FILE_INTERNAL_KEY:?Set FILE_INTERNAL_KEY}
+      CATALOG_INTERNAL_KEY: ${CATALOG_INTERNAL_KEY:?Set CATALOG_INTERNAL_KEY}
+      CLOUDINARY_CLOUD_NAME: ${CLOUDINARY_CLOUD_NAME:-}
+      CLOUDINARY_API_KEY: ${CLOUDINARY_API_KEY:-}
+      CLOUDINARY_API_SECRET: ${CLOUDINARY_API_SECRET:-}
+    healthcheck:
+      <<: *health
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8082/actuator/health/liveness"]
+    deploy:
+      replicas: 2
+      resources:
+        limits:
+          memory: 576m
+
+  order-service:
+    <<: *common
+    build:
+      context: .
+      dockerfile: order_service/Dockerfile
+    image: sgu-tour/order-service
+    depends_on:
+      <<: *db-deps
+      redis:
+        condition: service_healthy
+    environment:
+      <<: [*java-common, *rabbit-env]
+      JAVA_XMX: ${ORDER_JAVA_XMX:-512m}
+      DB_URL: "jdbc:mysql://mysql:3306/sgu_order?allowPublicKeyRetrieval=true&sslMode=DISABLED&connectionTimeZone=Asia/Ho_Chi_Minh"
+      DB_USERNAME: sgu_order_user
+      DB_PASSWORD: ${MYSQL_ORDER_PASSWORD:?Set MYSQL_ORDER_PASSWORD}
       DB_POOL_MAX: ${DB_POOL_MAX:-10}
       DB_POOL_MIN: ${DB_POOL_MIN:-2}
-      DB_POOL_TIMEOUT_MS: ${DB_POOL_TIMEOUT_MS:-10000}
-      APP_SERVICES_PAYMENT_BASE_URL: http://payment-service:8083/payment
-      APP_SERVICES_NOTIFICATION_BASE_URL: http://notification-service:8093/notification
-      APP_SERVICES_PRICING_BASE_URL: http://pricing-service:8084/pricing
-      APP_SERVICES_TOUR_BASE_URL: http://tour-service:8086/tour
-      BOOKING_INTERNAL_KEY: ${BOOKING_INTERNAL_KEY:-}
-      PAYMENT_INTERNAL_KEY: ${PAYMENT_INTERNAL_KEY:-}
-      NOTIFICATION_INTERNAL_KEY: ${NOTIFICATION_INTERNAL_KEY:-}
-      PRICING_INTERNAL_KEY: ${PRICING_INTERNAL_KEY:-}
-      TOUR_INTERNAL_KEY: ${TOUR_INTERNAL_KEY:-}
-      MAIL_FRONTEND_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost}
-      MAIL_POLL_DELAY_MS: ${MAIL_POLL_DELAY_MS:-5000}
-      # Sending stays off unless exported explicitly; SMTP credentials belong in the host env,
-      # never in this file. Without these keys the worker is skipped inside the container.
+      SPRING_JPA_HIBERNATE_DDL_AUTO: validate
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      SPRING_DATA_REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD}
+      SHEDLOCK_REDIS_ENABLED: "true"
+      REDIS_HEALTH_ENABLED: "true"
+      ORDER_REMINDERS_SCHEDULER_ENABLED: ${ORDER_REMINDERS_SCHEDULER_ENABLED:-true}
+      APP_SERVICES_AUTH_BASE_URL: http://auth-service:8080/auth
+      APP_SERVICES_TOUR_BASE_URL: http://catalog-service:8082/tour
+      APP_SERVICES_PRICING_BASE_URL: http://catalog-service:8082/pricing
+      AUTH_INTERNAL_KEY: ${AUTH_INTERNAL_KEY:?Set AUTH_INTERNAL_KEY}
+      BOOKING_INTERNAL_KEY: ${BOOKING_INTERNAL_KEY:?Set BOOKING_INTERNAL_KEY}
+      PAYMENT_INTERNAL_KEY: ${PAYMENT_INTERNAL_KEY:?Set PAYMENT_INTERNAL_KEY}
+      TICKET_QR_SECRET: ${TICKET_QR_SECRET:?Set TICKET_QR_SECRET}
+      INVOICE_INTERNAL_KEY: ${INVOICE_INTERNAL_KEY:?Set INVOICE_INTERNAL_KEY}
+      NOTIFICATION_INTERNAL_KEY: ${NOTIFICATION_INTERNAL_KEY:?Set NOTIFICATION_INTERNAL_KEY}
+      REPORTING_INTERNAL_KEY: ${REPORTING_INTERNAL_KEY:?Set REPORTING_INTERNAL_KEY}
+      TOUR_INTERNAL_KEY: ${TOUR_INTERNAL_KEY:?Set TOUR_INTERNAL_KEY}
+      PRICING_INTERNAL_KEY: ${PRICING_INTERNAL_KEY:?Set PRICING_INTERNAL_KEY}
+      VNPAY_TMN_CODE: ${VNPAY_TMN_CODE:?Set VNPAY_TMN_CODE}
+      VNPAY_HASH_SECRET: ${VNPAY_HASH_SECRET:?Set VNPAY_HASH_SECRET}
+      VNPAY_RETURN_URL: ${PUBLIC_BASE_URL:-http://localhost}/payment/vnpay/callback
+      MOMO_PARTNER_CODE: ${MOMO_PARTNER_CODE:-}
+      MOMO_ACCESS_KEY: ${MOMO_ACCESS_KEY:-}
+      MOMO_SECRET_KEY: ${MOMO_SECRET_KEY:-}
+      MOMO_RETURN_URL: ${PUBLIC_BASE_URL:-http://localhost}/payment/momo/callback
+      MOMO_IPN_URL: ${PUBLIC_BASE_URL:-http://localhost}/api/v1/payment/momo/ipn
+      MAIL_INTERNAL_API_KEY: ${MAIL_INTERNAL_API_KEY:?Set MAIL_INTERNAL_API_KEY}
       MAIL_ENABLED: ${MAIL_ENABLED:-false}
       MAIL_TEST_MODE: ${MAIL_TEST_MODE:-true}
       MAIL_TEST_RECIPIENT: ${MAIL_TEST_RECIPIENT:-no-reply@sgu-tour.example}
       MAIL_FROM: ${MAIL_FROM:-no-reply@sgu-tour.example}
       MAIL_BRAND: ${MAIL_BRAND:-SGU Tour}
+      MAIL_FRONTEND_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost}
       MAIL_SMTP_HOST: ${MAIL_SMTP_HOST:-smtp.gmail.com}
       MAIL_SMTP_PORT: ${MAIL_SMTP_PORT:-587}
       MAIL_SMTP_USERNAME: ${MAIL_SMTP_USERNAME:-}
       MAIL_SMTP_PASSWORD: ${MAIL_SMTP_PASSWORD:-}
       MAIL_SMTP_AUTH: ${MAIL_SMTP_AUTH:-true}
       MAIL_SMTP_STARTTLS: ${MAIL_SMTP_STARTTLS:-true}
-      MAIL_BATCH_SIZE: ${MAIL_BATCH_SIZE:-10}
-      MAIL_MAX_ATTEMPTS: ${MAIL_MAX_ATTEMPTS:-3}
-      # The n8n dispatch endpoint rejects an empty key; export it before `docker compose --profile mail up`.
-      MAIL_INTERNAL_API_KEY: ${MAIL_INTERNAL_API_KEY:-}
-    volumes:
-      - ./.local:/app/.local:ro
     healthcheck:
-      test: ["CMD-SHELL", "nc -z 127.0.0.1 8081"]
       <<: *health
-
-  payment-service:
-    <<: [*backend, *database-client]
-    build: ./payment_service
-    image: sgu-tour/payment-service
-    environment:
-      <<: *java-env
-      DB_URL: jdbc:mysql://mysql:3306/sgu_payment?allowPublicKeyRetrieval=true&useSSL=false&connectionTimeZone=Asia/Ho_Chi_Minh
-      SPRING_DATASOURCE_USERNAME: sgu_tour
-      DB_PASSWORD: ${MYSQL_PASSWORD:-sgu-tour-local-only}
-      DB_POOL_MAX: ${DB_POOL_MAX:-10}
-      DB_POOL_MIN: ${DB_POOL_MIN:-2}
-      DB_POOL_TIMEOUT_MS: ${DB_POOL_TIMEOUT_MS:-10000}
-      APP_SERVICES_NOTIFICATION_BASE_URL: http://notification-service:8093/notification
-      APP_SERVICES_PRICING_BASE_URL: http://pricing-service:8084/pricing
-      APP_SERVICES_TOUR_BASE_URL: http://tour-service:8086/tour
-      AUTH_INTERNAL_KEY: ${AUTH_INTERNAL_KEY:-}
-      PAYMENT_INTERNAL_KEY: ${PAYMENT_INTERNAL_KEY:-}
-      NOTIFICATION_INTERNAL_KEY: ${NOTIFICATION_INTERNAL_KEY:-}
-      PRICING_INTERNAL_KEY: ${PRICING_INTERNAL_KEY:-}
-      TOUR_INTERNAL_KEY: ${TOUR_INTERNAL_KEY:-}
-      # VNPAY_HASH_SECRET và VNPAY_TMN_CODE đọc từ .local/payment-service.properties (mount bên dưới).
-      # Không truyền qua environment: biến rỗng sẽ đè file .local và payment từ chối khởi động,
-      # kéo theo gateway (depends_on payment healthy) không lên.
-      # Nginx (cổng 80) phục vụ frontend và proxy /api; đặt PUBLIC_BASE_URL khi chạy trên tên miền thật.
-      VNPAY_RETURN_URL: ${PUBLIC_BASE_URL:-http://localhost}/payment/vnpay/callback
-      MOMO_RETURN_URL: ${PUBLIC_BASE_URL:-http://localhost}/payment/momo/callback
-      # MoMo gọi IPN từ internet, phải là URL công khai qua gateway (đã StripPrefix /api/v1).
-      MOMO_IPN_URL: ${PUBLIC_BASE_URL:-http://localhost}/api/v1/payment/momo/ipn
-      VNPAY_HASH_SECRET: ${VNPAY_HASH_SECRET:-sgu-tour-local-vnpay-hash-secret-dummy}
-      VNPAY_TMN_CODE: ${VNPAY_TMN_CODE:-sgu-tour-local-vnpay-tmn-code-dummy}
-      # Credential MoMo cũng đọc từ .local/payment-service.properties. Không khai báo ở đây:
-      # một biến rỗng trong environment sẽ đè file .local và làm MoMo báo "chưa cấu hình".
-    volumes:
-      - ./.local:/app/.local:ro
-    healthcheck:
-      test: ["CMD-SHELL", "nc -z 127.0.0.1 8083"]
-      <<: *health
-
-  pricing-service:
-    <<: [*backend, *database-client]
-    build: ./pricing_service
-    image: sgu-tour/pricing-service
-    environment:
-      <<: *java-env
-      REPORTING_INTERNAL_KEY: ${REPORTING_INTERNAL_KEY:-}
-      APP_AUDIT_OUTBOX_ENABLED: "true"
-      AUTH_INTERNAL_KEY: ${AUTH_INTERNAL_KEY:-}
-      DB_URL: jdbc:mysql://mysql:3306/sgu_pricing?allowPublicKeyRetrieval=true&useSSL=false&connectionTimeZone=Asia/Ho_Chi_Minh
-      SPRING_DATASOURCE_USERNAME: sgu_tour
-      DB_PASSWORD: ${MYSQL_PASSWORD:-sgu-tour-local-only}
-      DB_POOL_MAX: ${DB_POOL_MAX:-10}
-      DB_POOL_MIN: ${DB_POOL_MIN:-2}
-      DB_POOL_TIMEOUT_MS: ${DB_POOL_TIMEOUT_MS:-10000}
-      PRICING_INTERNAL_KEY: ${PRICING_INTERNAL_KEY:-}
-    volumes:
-      - ./.local:/app/.local:ro
-    healthcheck:
-      test: ["CMD-SHELL", "nc -z 127.0.0.1 8084"]
-      <<: *health
-
-  tour-service:
-    <<: [*backend, *database-client]
-    build: ./tour_service
-    image: sgu-tour/tour-service
-    environment:
-      <<: *java-env
-      REPORTING_INTERNAL_KEY: ${REPORTING_INTERNAL_KEY:-}
-      APP_AUDIT_OUTBOX_ENABLED: "true"
-      DB_URL: jdbc:mysql://mysql:3306/sgu_tour?allowPublicKeyRetrieval=true&useSSL=false&connectionTimeZone=Asia/Ho_Chi_Minh
-      SPRING_DATASOURCE_USERNAME: sgu_tour
-      DB_PASSWORD: ${MYSQL_PASSWORD:-sgu-tour-local-only}
-      DB_POOL_MAX: ${DB_POOL_MAX:-10}
-      DB_POOL_MIN: ${DB_POOL_MIN:-2}
-      DB_POOL_TIMEOUT_MS: ${DB_POOL_TIMEOUT_MS:-10000}
-      APP_SERVICES_FILE_BASE_URL: http://file-service:8087
-      APP_SERVICES_PRICING_BASE_URL: http://pricing-service:8084/pricing
-      APP_ADVICE_MEDIA_URL: http://file-service:8087/file
-      APP_ADVICE_PRICING_URL: http://api_gateway:8888/api/v1/pricing
-      TOUR_IMAGE_SNAPSHOT_FILE: /app/data/tour-images.json
-      TOUR_IMAGE_REFRESH_INTERVAL_MS: ${TOUR_IMAGE_REFRESH_INTERVAL_MS:-300000}
-      TOUR_RANDOM_TTL_MS: ${TOUR_RANDOM_TTL_MS:-0}
-      # The catalogue snapshot endpoint requires this key (loopback only when blank).
-      CATALOG_INTERNAL_KEY: ${CATALOG_INTERNAL_KEY:-}
-      TOUR_INTERNAL_KEY: ${TOUR_INTERNAL_KEY:-}
-      TOUR_OUTBOX_ENABLED: "true"
-      TOUR_OUTBOX_POLL_INTERVAL_MS: ${TOUR_OUTBOX_POLL_INTERVAL_MS:-1000}
-      PRICING_INTERNAL_KEY: ${PRICING_INTERNAL_KEY:-}
-      FILE_INTERNAL_KEY: ${FILE_INTERNAL_KEY:-}
-    volumes:
-      - ./.local:/app/.local:ro
-      - tour_images:/app/data
-    healthcheck:
-      test: ["CMD-SHELL", "nc -z 127.0.0.1 8086"]
-      <<: *health
-
-  file-service:
-    <<: [*backend, *database-client]
-    build: ./file_service
-    image: sgu-tour/file-service
-    environment:
-      <<: *java-env
-      DB_URL: jdbc:mysql://mysql:3306/sgu_file?allowPublicKeyRetrieval=true&useSSL=false&connectionTimeZone=Asia/Ho_Chi_Minh
-      SPRING_DATASOURCE_USERNAME: sgu_tour
-      DB_PASSWORD: ${MYSQL_PASSWORD:-sgu-tour-local-only}
-      DB_POOL_MAX: ${DB_POOL_MAX:-10}
-      DB_POOL_MIN: ${DB_POOL_MIN:-2}
-      DB_POOL_TIMEOUT_MS: ${DB_POOL_TIMEOUT_MS:-10000}
-      CLOUDINARY_CLOUD_NAME: ${CLOUDINARY_CLOUD_NAME:-sgu-tour-local-cloud}
-      CLOUDINARY_API_KEY: ${CLOUDINARY_API_KEY:-dummy-key}
-      CLOUDINARY_API_SECRET: ${CLOUDINARY_API_SECRET:-dummy-secret}
-      FILE_INTERNAL_KEY: ${FILE_INTERNAL_KEY:-}
-      AUTH_SERVICE_BASE_URL: http://auth-service:8080/auth
-      AUTH_INTERNAL_KEY: ${AUTH_INTERNAL_KEY:-}
-    volumes:
-      - ./.local:/app/.local:ro
-    healthcheck:
-      test: ["CMD-SHELL", "nc -z 127.0.0.1 8087"]
-      <<: *health
-
-  invoice-service:
-    <<: [*backend, *database-client]
-    build: ./invoice_service
-    image: sgu-tour/invoice-service
-    environment:
-      <<: *java-env
-      DB_URL: jdbc:mysql://mysql:3306/sgu_invoice?allowPublicKeyRetrieval=true&useSSL=false&connectionTimeZone=Asia/Ho_Chi_Minh
-      SPRING_DATASOURCE_USERNAME: sgu_tour
-      DB_PASSWORD: ${MYSQL_PASSWORD:-sgu-tour-local-only}
-      DB_POOL_MAX: ${DB_POOL_MAX:-10}
-      DB_POOL_MIN: ${DB_POOL_MIN:-2}
-      DB_POOL_TIMEOUT_MS: ${DB_POOL_TIMEOUT_MS:-10000}
-      APP_SERVICES_TOUR_BASE_URL: http://tour-service:8086/tour
-      APP_SERVICES_BOOKING_BASE_URL: http://booking-service:8081/booking
-      BOOKING_INTERNAL_KEY: ${BOOKING_INTERNAL_KEY:-}
-      INVOICE_INTERNAL_KEY: ${INVOICE_INTERNAL_KEY:-}
-    volumes:
-      - ./.local:/app/.local:ro
-    healthcheck:
-      test: ["CMD-SHELL", "nc -z 127.0.0.1 8090"]
-      <<: *health
-
-  notification-service:
-    <<: [*backend, *database-client]
-    build: ./notification_service
-    image: sgu-tour/notification-service
-    environment:
-      <<: *java-env
-      DB_URL: jdbc:mysql://mysql:3306/sgu_notification?allowPublicKeyRetrieval=true&useSSL=false&connectionTimeZone=Asia/Ho_Chi_Minh
-      SPRING_DATASOURCE_USERNAME: sgu_tour
-      DB_PASSWORD: ${MYSQL_PASSWORD:-sgu-tour-local-only}
-      DB_POOL_MAX: ${DB_POOL_MAX:-5}
-      DB_POOL_MIN: ${DB_POOL_MIN:-1}
-      DB_POOL_TIMEOUT_MS: ${DB_POOL_TIMEOUT_MS:-10000}
-      APP_SERVICES_BOOKING_BASE_URL: http://booking-service:8081/booking
-      MAIL_FRONTEND_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost}
-      NOTIFICATION_INTERNAL_KEY: ${NOTIFICATION_INTERNAL_KEY:-}
-    volumes:
-      - ./.local:/app/.local:ro
-    healthcheck:
-      test: ["CMD-SHELL", "nc -z 127.0.0.1 8093"]
-      <<: *health
-
-  reporting-service:
-    <<: [*backend, *database-client]
-    build: ./reporting_service
-    image: sgu-tour/reporting-service
-    environment:
-      <<: *java-env
-      DB_URL: jdbc:mysql://mysql:3306/sgu_reporting?allowPublicKeyRetrieval=true&useSSL=false&connectionTimeZone=Asia/Ho_Chi_Minh
-      SPRING_DATASOURCE_USERNAME: sgu_tour
-      DB_PASSWORD: ${MYSQL_PASSWORD:-sgu-tour-local-only}
-      DB_POOL_MAX: ${DB_POOL_MAX:-5}
-      DB_POOL_MIN: ${DB_POOL_MIN:-1}
-      DB_POOL_TIMEOUT_MS: ${DB_POOL_TIMEOUT_MS:-10000}
-      REPORTING_INTERNAL_KEY: ${REPORTING_INTERNAL_KEY:-}
-    volumes:
-      - ./.local:/app/.local:ro
-    healthcheck:
-      test: ["CMD-SHELL", "nc -z 127.0.0.1 8092"]
-      <<: *health
-
-  search-service:
-    <<: *backend
-    profiles: ["search"]
-    build: ./search_service
-    image: sgu-tour/search-service
-    environment:
-      <<: *java-env
-      SPRING_ELASTICSEARCH_URIS: http://elasticsearch:9200
-      SPRING_DATA_REDIS_HOST: redis
-      APP_SEARCH_SOURCE_URL: http://tour-service:8086/tour/tours/search-snapshot
-      SEARCH_SOURCE_KEY: ${CATALOG_INTERNAL_KEY:-}
-      AUTH_INTROSPECT_URL: http://auth-service:8080/auth/users/introspect
-      SEARCH_SYNC_DELAY_MS: ${SEARCH_SYNC_DELAY_MS:-60000}
-    volumes:
-      - ./.local:/app/.local:ro
-    depends_on:
-      elasticsearch:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD-SHELL", "nc -z 127.0.0.1 8089"]
-      <<: *health
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8081/actuator/health"]
+    deploy:
+      resources:
+        limits:
+          memory: 704m
 
   ai-service:
-    <<: *backend
-    profiles: ["ai"]
+    <<: *common
     build: ./ai_service
     image: sgu-tour/ai-service
+    depends_on:
+      catalog-service:
+        condition: service_healthy
+      order-service:
+        condition: service_healthy
     environment:
-      <<: *java-env
-      # Service mặc định chỉ nghe 127.0.0.1 (an toàn khi chạy máy cá nhân).
+      <<: *java-common
+      JAVA_XMX: ${AI_JAVA_XMX:-320m}
       SERVER_ADDRESS: 0.0.0.0
       AI_ENABLED: ${AI_ENABLED:-false}
-      GROQ_API_KEY: ${GROQ_API_KEY:-sgu-tour-local-groq-dummy-key}
-      AI_CATALOG_BASE_URL: http://tour-service:8086/tour
-      AI_BOOKING_BASE_URL: http://booking-service:8081/booking
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      AI_CATALOG_BASE_URL: http://catalog-service:8082/tour
+      AI_BOOKING_BASE_URL: http://order-service:8081/booking
+      CATALOG_BASE_URL: http://catalog-service:8082
+      ORDER_BASE_URL: http://order-service:8081
+      AUTH_INTERNAL_KEY: ${AUTH_INTERNAL_KEY:?Set AUTH_INTERNAL_KEY}
     healthcheck:
-      test: ["CMD-SHELL", "nc -z 127.0.0.1 8091"]
       <<: *health
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8091/ai/actuator/health"]
+    deploy:
+      resources:
+        limits:
+          memory: 448m
 
   api_gateway:
-    <<: *backend
+    <<: *common
     build: ./api_gateway
     image: sgu-tour/api-gateway
-    environment:
-      <<: *java-env
-      AUTH_BASE_URL: http://auth-service:8080
-      BOOKING_BASE_URL: http://booking-service:8081
-      PAYMENT_BASE_URL: http://payment-service:8083
-      PRICING_BASE_URL: http://pricing-service:8084
-      TOUR_BASE_URL: http://tour-service:8086
-      FILE_BASE_URL: http://file-service:8087
-      INVOICE_BASE_URL: http://invoice-service:8090
-      SEARCH_BASE_URL: http://search-service:8089
-      AI_BASE_URL: http://ai-service:8091
-      MAIL_INTERNAL_API_KEY: ${MAIL_INTERNAL_API_KEY:-}
-      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost,http://localhost:5173,http://127.0.0.1:5173}
-    ports:
-      # Chỉ mở trên localhost: mọi traffic công khai phải đi qua nginx (frontend),
-      # nhờ vậy rate-limit của gateway nhận được IP thật và không bị giả header.
-      - "0.0.0.0:8888:8888"
+    networks:
+      default:
+        aliases:
+          - api-gateway
     depends_on:
       auth-service:
         condition: service_healthy
-      booking-service:
+      catalog-service:
         condition: service_healthy
-      payment-service:
+      order-service:
         condition: service_healthy
-      pricing-service:
+      ai-service:
         condition: service_healthy
-      tour-service:
-        condition: service_healthy
-      file-service:
-        condition: service_healthy
-      invoice-service:
-        condition: service_healthy
-      notification-service:
-        condition: service_healthy
-      reporting-service:
-        condition: service_healthy
+    environment:
+      <<: *java-common
+      JAVA_XMX: ${GATEWAY_JAVA_XMX:-256m}
+      MAIL_INTERNAL_API_KEY: ${MAIL_INTERNAL_API_KEY:?Set MAIL_INTERNAL_API_KEY}
+      AUTH_BASE_URL: http://auth-service:8080
+      CATALOG_BASE_URL: http://catalog-service:8082
+      ORDER_BASE_URL: http://order-service:8081
+      AI_BASE_URL: http://ai-service:8091
+      BOOKING_BASE_URL: http://order-service:8081
+      PAYMENT_BASE_URL: http://order-service:8081
+      INVOICE_BASE_URL: http://order-service:8081
+      TOUR_BASE_URL: http://catalog-service:8082
+      PRICING_BASE_URL: http://catalog-service:8082
+      FILE_BASE_URL: http://catalog-service:8082
+      SEARCH_BASE_URL: http://catalog-service:8082
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost,http://127.0.0.1,http://localhost:5173,http://127.0.0.1:5173}
+    ports:
+      - "0.0.0.0:${GATEWAY_PORT:-8888}:8888"
     healthcheck:
-      test: ["CMD-SHELL", "nc -z 127.0.0.1 8888"]
       <<: *health
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8889/actuator/health"]
+    deploy:
+      resources:
+        limits:
+          memory: 384m
 
+  # ---------------------------------------------------------------------------
+  # Frontend (React + Nginx reverse proxy)
+  # ---------------------------------------------------------------------------
   frontend:
+    <<: *common
     build:
       context: ../Frontend_TourDuLich
       args:
-        # .env không vào build context; Vite chỉ thấy biến công khai này qua build arg.
-        # Dùng chung GOOGLE_CLIENT_ID với auth-service để token Google luôn đúng audience.
-        VITE_GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-1079158114391-reid5167l6roke0h5grjelgqaivohlcq.apps.googleusercontent.com}
+        VITE_GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
     image: sgu-tour/frontend
-    restart: unless-stopped
-    logging: *logging
-    ports:
-      # Local-only, like the gateway: LAN exposure must be a deliberate deployment decision.
-      - "0.0.0.0:80:80"
     depends_on:
       api_gateway:
         condition: service_healthy
-      # nginx resolves auth-service at startup for the Socket.IO proxy_pass.
       auth-service:
         condition: service_healthy
-    healthcheck:
-      test: ["CMD-SHELL", "nc -z 127.0.0.1 80"]
-      <<: *health
-      start_period: 10s
-
-  elasticsearch:
-    profiles: ["search"]
-    image: docker.elastic.co/elasticsearch/elasticsearch:8.15.0
-    restart: unless-stopped
-    logging: *logging
-    environment:
-      - discovery.type=single-node
-      - xpack.security.enabled=false
-      - ES_JAVA_OPTS=-Xms512m -Xmx512m
-    volumes:
-      - es_data:/usr/share/elasticsearch/data
     ports:
-      # Chỉ mở trên localhost: dữ liệu tìm kiếm không được lộ ra mạng LAN.
-      - "127.0.0.1:9200:9200"
+      - "0.0.0.0:${FRONTEND_PORT:-80}:80"
     healthcheck:
-      test: ["CMD-SHELL", "curl -fs http://localhost:9200/_cluster/health || exit 1"]
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/"]
       interval: 15s
       timeout: 5s
-      retries: 20
-      start_period: 60s
-
-  redis:
-    profiles: ["search"]
-    image: redis:7.2
-    restart: unless-stopped
-    logging: *logging
-    ports:
-      - "127.0.0.1:6379:6379"
-    healthcheck:
-      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
-      interval: 10s
-      timeout: 3s
       retries: 10
-      start_period: 10s
+      start_period: 15s
+    deploy:
+      resources:
+        limits:
+          memory: 64m
 
-  # n8n chỉ bật khi cần workflow mail. Nó dùng chung mạng mặc định của compose
-  # (sgu-tour_default) với backend nên gọi thẳng api_gateway:8888, booking-service:8081,
-  # auth-service:8099 thay vì localhost/host.docker.internal.
-  n8n:
-    profiles: ["mail"]
-    image: n8nio/n8n:1.123.97
-    restart: unless-stopped
-    logging: *logging
+  # ---------------------------------------------------------------------------
+  # Observability Stack: Metrics + Traces + Centralized Logs
+  # ---------------------------------------------------------------------------
+  zipkin:
+    <<: *common
+    image: openzipkin/zipkin-slim:3.4
     environment:
-      # Editor chỉ truy cập qua loopback đã publish bên dưới.
-      N8N_HOST: 127.0.0.1
-      N8N_LISTEN_ADDRESS: 0.0.0.0
-      N8N_PORT: "5678"
-      N8N_PROTOCOL: http
-      # HTTP local không có HTTPS, giữ false để đăng nhập editor qua 127.0.0.1.
-      N8N_SECURE_COOKIE: "false"
-      GENERIC_TIMEZONE: Asia/Ho_Chi_Minh
-      TZ: Asia/Ho_Chi_Minh
-      N8N_DIAGNOSTICS_ENABLED: "false"
-      # URL nội bộ theo tên service; workflow mẫu dùng đúng các giá trị này.
-      N8N_SGU_GATEWAY_URL: http://api_gateway:8888
-      N8N_SGU_BOOKING_URL: http://booking-service:8081
-      N8N_SGU_AUTH_URL: http://auth-service:8099
+      JAVA_OPTS: "-Xms64m -Xmx224m -XX:+ExitOnOutOfMemoryError"
+      STORAGE_TYPE: mem
+      MEM_MAX_SPANS: "15000"
     ports:
-      # Editor và webhook chỉ mở trên loopback, không lộ ra LAN.
-      - "127.0.0.1:5678:5678"
-    volumes:
-      - n8n_data:/home/node/.n8n
+      - "127.0.0.1:${ZIPKIN_PORT:-9411}:9411"
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:5678/healthz || exit 1"]
-      <<: *health
-      start_period: 30s
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9411/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 25s
+    deploy:
+      resources:
+        limits:
+          memory: 384m
+
+  prometheus:
+    <<: *common
+    image: prom/prometheus:v2.54.1
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=7d"
+      - "--storage.tsdb.retention.size=512MB"
+      - "--web.enable-lifecycle"
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9090/-/healthy"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    deploy:
+      resources:
+        limits:
+          memory: 192m
+
+  loki:
+    <<: *common
+    image: grafana/loki:3.1.1
+    command: ["-config.file=/etc/loki/local-config.yaml"]
+    ports:
+      - "127.0.0.1:${LOKI_PORT:-3100}:3100"
+    volumes:
+      - ./observability/loki/loki-config.yml:/etc/loki/local-config.yaml:ro
+      - loki_data:/loki
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3100/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 15
+      start_period: 25s
+    deploy:
+      resources:
+        limits:
+          memory: 192m
+
+  promtail:
+    <<: *common
+    image: grafana/promtail:3.1.1
+    command: ["-config.file=/etc/promtail/config.yml"]
+    depends_on:
+      loki:
+        condition: service_healthy
+    volumes:
+      - ./observability/promtail/promtail-config.yml:/etc/promtail/config.yml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9080/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    deploy:
+      resources:
+        limits:
+          memory: 128m
+
+  grafana:
+    <<: *common
+    image: grafana/grafana:11.2.2
+    depends_on:
+      prometheus:
+        condition: service_healthy
+      loki:
+        condition: service_healthy
+      zipkin:
+        condition: service_healthy
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_SERVER_HTTP_PORT: "3000"
+    ports:
+      - "${GRAFANA_BIND_HOST:-127.0.0.1}:${GRAFANA_PORT:-3000}:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3000/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          memory: 256m
 
 volumes:
   mysql_data:
+  redis_data:
   rabbitmq_data:
-  es_data:
-  tour_images:
-  n8n_data:
-
-
-
+  prometheus_data:
+  loki_data:
+  grafana_data:

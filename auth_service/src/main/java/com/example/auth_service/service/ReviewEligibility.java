@@ -12,6 +12,7 @@ public class ReviewEligibility {
     private final BookingReviewClient bookings;
     public ReviewEligibility(BookingReviewClient bookings) { this.bookings=bookings; }
     public BookingReviewClient.Eligibility check(long tourId) {
+        if (tourId < 1) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Mã tour không hợp lệ");
         var auth=SecurityContextHolder.getContext().getAuthentication();
         if(!(auth instanceof JwtAuthenticationToken jwt)) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED,"Vui lòng đăng nhập để đánh giá");
         try {

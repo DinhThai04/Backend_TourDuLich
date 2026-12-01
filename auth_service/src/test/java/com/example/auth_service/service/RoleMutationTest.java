@@ -81,6 +81,15 @@ class RoleMutationTest {
         var error = assertThrows(AppException.class, () -> service.update(rename));
         assertEquals(ErrorCode.ROLE_NAME_RESERVED, error.getErrorCode());
     }
+    @Test void adminRoleCannotBeDeletedEvenWhenUnused() {
+        var roles = mock(RoleRepository.class);
+        var service = service(roles);
+        var admin = new Role(); admin.setId(1L); admin.setName("admin"); admin.setActive(true);
+        when(roles.findById(1L)).thenReturn(Optional.of(admin));
+        var error = assertThrows(ResponseStatusException.class, () -> service.delete(1L));
+        assertEquals(409, error.getStatusCode().value());
+        verify(roles, never()).delete(any(Role.class));
+    }
     @Test void changingPermissionsRevokesSessionsOfEveryRoleMember() throws Exception {
         var roles = mock(RoleRepository.class);
         var users = mock(UserRepository.class);

@@ -22,9 +22,9 @@ spring:
             connectTimeout: 2000
             readTimeout: 20000
   datasource:
-    url: "${DB_URL:jdbc:mysql://localhost:3306/dbtour_v2}"
+    url: "${DB_URL:jdbc:mysql://localhost:3306/sgu_auth?allowPublicKeyRetrieval=true&sslMode=DISABLED&connectionTimeZone=LOCAL}"
     driver-class-name: "com.mysql.cj.jdbc.Driver"
-    username: ${DB_USERNAME:root}
+    username: ${DB_USERNAME:sgu_auth_user}
     password: ${DB_PASSWORD}
     hikari:
       # One shared MySQL box: 7 services x 10 stays under max_connections (151 by default).
@@ -53,6 +53,8 @@ jwt:
   valid-duration: 3600 # in seconds; the frontend renews through /users/refresh on 401
   refreshable-duration: 72000 # in seconds
 app:
+  cookie:
+    secure: ${COOKIE_SECURE:false}
   auth:
     outbox:
       enabled: ${AUTH_OUTBOX_ENABLED:true}
@@ -68,3 +70,31 @@ app:
     # Comma-separated browser origins allowed to open a Socket.IO handshake.
     # nginx serves the frontend same-origin; append the production host here when deploying.
     allowed-origins: ${SOCKET_ALLOWED_ORIGINS:http://localhost:5173,http://localhost,http://127.0.0.1}
+  services:
+    booking-base-url: ${APP_SERVICES_BOOKING_BASE_URL:${ORDER_BASE_URL:http://order-service:8081}/booking}
+    payment-base-url: ${APP_SERVICES_PAYMENT_BASE_URL:${ORDER_BASE_URL:http://order-service:8081}/payment}
+    invoice-base-url: ${APP_SERVICES_INVOICE_BASE_URL:${ORDER_BASE_URL:http://order-service:8081}/invoice}
+    notification-base-url: ${APP_SERVICES_NOTIFICATION_BASE_URL:${ORDER_BASE_URL:http://order-service:8081}/notification}
+    reporting-base-url: ${REPORTING_BASE_URL:${ORDER_BASE_URL:http://order-service:8081}/reporting}
+    tour-base-url: ${APP_SERVICES_TOUR_BASE_URL:${CATALOG_BASE_URL:http://catalog-service:8082}/tour}
+    file-base-url: ${APP_SERVICES_FILE_BASE_URL:${CATALOG_BASE_URL:http://catalog-service:8082}}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
+  endpoint:
+    health:
+      show-details: when-authorized
+      probes:
+        enabled: true
+  metrics:
+    tags:
+      application: ${spring.application.name}
+  tracing:
+    sampling:
+      probability: ${TRACING_SAMPLING_PROBABILITY:1.0}
+  zipkin:
+    tracing:
+      endpoint: ${ZIPKIN_ENDPOINT:http://zipkin:9411/api/v2/spans}

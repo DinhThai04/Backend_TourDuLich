@@ -16,7 +16,6 @@ import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import com.corundumstudio.socketio.SocketIOServer;
 import com.example.auth_service.dto.request.ReviewRequest;
 import com.example.auth_service.dto.response.ReviewGroupResponse;
 import com.example.auth_service.dto.response.ReviewResponse;
@@ -40,7 +39,6 @@ public class ReviewService {
 
     private final ReviewRepository reviewRepository;
     private final ReviewMapper reviewMapper;
-    private final SocketIOServer socketIOServer;
     private final UserRepository userRepository;
     private final ReviewEligibility eligibility;
     private final TourCatalogClient tourCatalogClient;
@@ -72,7 +70,7 @@ public class ReviewService {
         var allowed=eligibility.check(req.getTourId());
         if(!allowed.eligible()) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN,allowed.message());
 
-        ReviewResponse response = transactions.execute(status -> {
+        return transactions.execute(status -> {
             // Serialize posts for this owner, including concurrent requests in different application instances.
             User author = userRepository.lockForReview(authorId)
                     .orElseThrow(() -> new org.springframework.security.access.AccessDeniedException("Tài khoản không tồn tại"));
@@ -88,12 +86,7 @@ public class ReviewService {
             return reviewMapper.toResponse(reviewRepository.save(review));
         });
 
-        // The transaction above is committed; realtime delivery stays best-effort because
-        // the HTTP response is the durable source and clients can reload.
-        try { socketIOServer.getRoomOperations("tour_" + req.getTourId()).sendEvent("new_review", response); }
-        catch (RuntimeException unavailable) { /* see comment above */ }
 
-        return response;
     }
 
     public List<ReviewResponse> getReviewsByTour(Long tourId, Integer page, Integer size) {
@@ -136,6 +129,15 @@ public class ReviewService {
     public List<ReviewGroupResponse> getAllReviewsGroupedByTour(Integer page, Integer size) {
         Pageable slice = PageSlice.of(page, size).pageable(Sort.unsorted());
         List<Long> tourIds = reviewRepository.findTourIdsWithReviews(slice).getContent();
+        return groupReviews(tourIds);
+    }
+
+    public List<ReviewGroupResponse> getReviewsForModeration(long tourId) {
+        if (tourId <= 0) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST, "Mã tour không hợp lệ");
+        return groupReviews(List.of(tourId));
+    }
+
+    private List<ReviewGroupResponse> groupReviews(List<Long> tourIds) {
         if (tourIds.isEmpty()) return List.of();
 
         // Remote catalogue lookup happens after the database work so a catalog outage still
@@ -163,7 +165,8 @@ public class ReviewService {
                     review.getRating(),
                     review.getCreatedAt() != null ? review.getCreatedAt().toString() : null,
                     user == null ? null : user.getUsername(),
-                    user == null ? null : user.getAvatar()
+                    user == null ? null : user.getAvatar(),
+                    review.getModerationStatus()
             ));
         }
         return new ArrayList<>(grouped.values());

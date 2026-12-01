@@ -46,6 +46,7 @@ public class SecurityConfig {
     @Bean
     public SecurityFilterChain filterChain(HttpSecurity httpSecurity) throws Exception {
         httpSecurity.authorizeHttpRequests(request -> request
+                .requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**", "/actuator/prometheus").permitAll()
                 .requestMatchers("/internal/auth/**").authenticated()
                 .requestMatchers("/internal/**").denyAll()
                 .requestMatchers(HttpMethod.POST, PUBLIC_URLS).permitAll()

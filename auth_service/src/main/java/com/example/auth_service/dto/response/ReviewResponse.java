@@ -16,4 +16,5 @@ public class ReviewResponse {
   private String createdAt;
   private String username;
   private String avatar;
+  private com.example.auth_service.entity.Review.ModerationStatus moderationStatus;
 }

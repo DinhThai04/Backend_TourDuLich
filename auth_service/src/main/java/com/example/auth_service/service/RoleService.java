@@ -179,6 +179,10 @@ public class RoleService {
         adminContinuity.lockRoles(id);
         Role role = this.fetchRoleById(id);
         adminContinuity.refresh(role);
+        if ("admin".equalsIgnoreCase(normalizedName(role.getName()))) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.CONFLICT, "Không được xóa vai trò hệ thống 'admin'");
+        }
         adminContinuity.requireRoleChange(id, null, false);
         adminContinuity.requireUnusedRole(id);
 

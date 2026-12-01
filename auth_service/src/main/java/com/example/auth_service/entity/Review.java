@@ -27,6 +27,13 @@ public class Review {
 
     private Integer rating; // 1–5 sao
 
+    public enum ModerationStatus { PENDING, APPROVED, HIDDEN }
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "moderation_status", nullable = false, length = 16)
+    @Builder.Default
+    private ModerationStatus moderationStatus = ModerationStatus.PENDING;
+
     private LocalDateTime createdAt;
 
     @PrePersist
