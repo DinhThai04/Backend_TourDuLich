@@ -26,7 +26,14 @@ datasources:
       maxLines: 1000
       derivedFields:
         - name: TraceID
+          matcherType: regex
           matcherRegex: "(?:traceId[=:\\s,]+|\\[)([a-f0-9]{16,32})(?:[,-][a-f0-9]{16}\\])?"
+          url: "$${__value.raw}"
+          datasourceUid: zipkin
+          urlDisplayLabel: View Trace in Zipkin
+        - name: TraceID (Structured)
+          matcherType: label
+          matcherRegex: "traceId"
           url: "$${__value.raw}"
           datasourceUid: zipkin
           urlDisplayLabel: View Trace in Zipkin

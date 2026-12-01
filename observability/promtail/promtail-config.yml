@@ -18,16 +18,21 @@ scrape_configs:
       - source_labels: ["__meta_docker_container_label_com_docker_compose_project"]
         regex: "sgu-tour"
         action: keep
+      - target_label: job
+        replacement: docker
       - source_labels: ["__meta_docker_container_label_com_docker_compose_service"]
         target_label: service
       - source_labels: ["__meta_docker_container_name"]
         regex: "/(.*)"
+        replacement: "$1"
         target_label: container
       - source_labels: ["__meta_docker_container_log_stream"]
         target_label: stream
     pipeline_stages:
-      - docker: {}
+      - static_labels:
+          job: docker
       - regex:
           expression: "(?:traceId[=:\\s,]+|\\[)(?P<traceId>[a-f0-9]{16,32})(?:[,-](?P<spanId>[a-f0-9]{16})\\])?"
-      - labels:
+      - structured_metadata:
           traceId:
+          spanId:

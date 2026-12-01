@@ -27,7 +27,7 @@ x-health: &health
 
 x-java-common: &java-common
   JWT_SIGNER_KEY: ${JWT_SIGNER_KEY:?Set JWT_SIGNER_KEY}
-  TRACING_SAMPLING_PROBABILITY: ${TRACING_SAMPLING_PROBABILITY:-1.0}
+  TRACING_SAMPLING_PROBABILITY: ${TRACING_SAMPLING_PROBABILITY:-0.2}
   ZIPKIN_ENDPOINT: http://zipkin:9411/api/v2/spans
   LOGGING_PATTERN_LEVEL: "%5p [%X{traceId:-},%X{spanId:-}]"
   TZ: Asia/Ho_Chi_Minh
@@ -118,7 +118,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 256m
+          memory: 192m
 
   rabbitmq:
     <<: *common
@@ -155,7 +155,7 @@ services:
     depends_on: *db-deps
     environment:
       <<: [*java-common, *rabbit-env]
-      JAVA_XMX: ${AUTH_JAVA_XMX:-320m}
+      JAVA_XMX: ${AUTH_JAVA_XMX:-384m}
       DB_URL: "jdbc:mysql://mysql:3306/sgu_auth?allowPublicKeyRetrieval=true&sslMode=DISABLED&connectionTimeZone=Asia/Ho_Chi_Minh"
       DB_USERNAME: sgu_auth_user
       DB_PASSWORD: ${MYSQL_AUTH_PASSWORD:?Set MYSQL_AUTH_PASSWORD}
@@ -182,6 +182,7 @@ services:
       APP_SERVICES_TOUR_BASE_URL: http://catalog-service:8082/tour
       APP_SERVICES_FILE_BASE_URL: http://catalog-service:8082
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
       SOCKET_ALLOWED_ORIGINS: ${SOCKET_ALLOWED_ORIGINS:-http://localhost,http://127.0.0.1,http://localhost:5173}
     ports:
       - "127.0.0.1:${SOCKET_IO_PORT:-8099}:8099"
@@ -191,7 +192,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 512m
+          memory: 640m
 
   catalog-service:
     <<: *common
@@ -343,14 +344,10 @@ services:
         condition: service_healthy
       ai-service:
         condition: service_healthy
-      redis:
-        condition: service_healthy
     environment:
       <<: *java-common
       JAVA_XMX: ${GATEWAY_JAVA_XMX:-256m}
       MAIL_INTERNAL_API_KEY: ${MAIL_INTERNAL_API_KEY:?Set MAIL_INTERNAL_API_KEY}
-      SPRING_DATA_REDIS_HOST: redis
-      SPRING_DATA_REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD}
       AUTH_BASE_URL: http://auth-service:8080
       CATALOG_BASE_URL: http://catalog-service:8082
       ORDER_BASE_URL: http://order-service:8081
@@ -367,7 +364,7 @@ services:
       - "0.0.0.0:${GATEWAY_PORT:-8888}:8888"
     healthcheck:
       <<: *health
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8888/actuator/health"]
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8889/actuator/health"]
     deploy:
       resources:
         limits:
@@ -408,9 +405,9 @@ services:
     <<: *common
     image: openzipkin/zipkin-slim:3.4
     environment:
-      JAVA_OPTS: "-Xms64m -Xmx160m -XX:+ExitOnOutOfMemoryError"
+      JAVA_OPTS: "-Xms64m -Xmx224m -XX:+ExitOnOutOfMemoryError"
       STORAGE_TYPE: mem
-      MEM_MAX_SPANS: "50000"
+      MEM_MAX_SPANS: "15000"
     ports:
       - "127.0.0.1:${ZIPKIN_PORT:-9411}:9411"
     healthcheck:
@@ -422,7 +419,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 320m
+          memory: 384m
 
   prometheus:
     <<: *common
@@ -479,6 +476,12 @@ services:
     volumes:
       - ./observability/promtail/promtail-config.yml:/etc/promtail/config.yml:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9080/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
     deploy:
       resources:
         limits:

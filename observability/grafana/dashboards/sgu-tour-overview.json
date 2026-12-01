@@ -162,6 +162,29 @@
           "legendFormat": "{{application}} ({{instance}})"
         }
       ]
+    },
+    {
+      "id": 9,
+      "type": "logs",
+      "title": "Live Microservice Logs (Loki — click traceId for Zipkin)",
+      "datasource": { "type": "loki", "uid": "loki" },
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 20 },
+      "options": {
+        "showTime": true,
+        "showLabels": true,
+        "showCommonLabels": false,
+        "wrapLogMessage": true,
+        "prettifyLogMessage": false,
+        "enableLogDetails": true,
+        "dedupStrategy": "none",
+        "sortOrder": "Descending"
+      },
+      "targets": [
+        {
+          "expr": "{job=\"docker\", service=~\"api_gateway|auth-service|catalog-service|order-service|ai-service\"}",
+          "refId": "A"
+        }
+      ]
     }
   ]
 }

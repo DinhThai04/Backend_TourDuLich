@@ -10,7 +10,7 @@ scrape_configs:
   - job_name: api-gateway
     metrics_path: /actuator/prometheus
     static_configs:
-      - targets: ["api_gateway:8888"]
+      - targets: ["api-gateway:8889"]
         labels:
           service: api-gateway
 
