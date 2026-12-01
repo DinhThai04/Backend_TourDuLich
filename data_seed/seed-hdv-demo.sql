@@ -322,3 +322,22 @@ WHERE NOT EXISTS (
   SELECT 1 FROM `departure_operation_event`
   WHERE `departure_id` = @dep_decl AND `action` = 'GUIDE_DECLINED'
 );
+
+-- 3h. Complete invoices, payments & price snapshots for HDV demo bookings (idempotent)
+INSERT INTO `booking_price_snapshot` (`booking_id`, `price_id`, `adult_price`, `child_price`, `toddler_price`, `infant_price`, `single_supplement_price`, `total_amount`, `currency`, `snapshot_at`)
+VALUES
+  (@bk_board_1, 1, 8490000.00, 6390000.00, 0.00, 500000.00, 1500000.00, 14880000, 'VND', DATE_SUB(NOW(6), INTERVAL 5 DAY)),
+  (@bk_board_2, 1, 8490000.00, 6390000.00, 0.00, 500000.00, 1500000.00, 16980000, 'VND', DATE_SUB(NOW(6), INTERVAL 4 DAY)),
+  (@bk_inprog,  2, 3290000.00, 2300000.00, 0.00, 300000.00, 800000.00,   6580000, 'VND', DATE_SUB(NOW(6), INTERVAL 7 DAY)),
+  (@bk_await,   2, 3290000.00, 2300000.00, 0.00, 300000.00, 800000.00,   6580000, 'VND', DATE_SUB(NOW(6), INTERVAL 9 DAY)),
+  (@bk_comp_1,  1, 8490000.00, 6390000.00, 0.00, 500000.00, 1500000.00, 25470000, 'VND', DATE_SUB(NOW(6), INTERVAL 20 DAY))
+ON DUPLICATE KEY UPDATE `total_amount` = VALUES(`total_amount`);
+
+INSERT INTO `invoice` (`account_id`, `booking_id`, `day_of_pay`, `pay_method_id`, `status`, `total_booking_tour_expense`)
+VALUES
+  (@customer_u1, @bk_board_1, DATE_SUB(NOW(6), INTERVAL 5 DAY),  1, 'PAID', 14880000),
+  (@customer_u2, @bk_board_2, DATE_SUB(NOW(6), INTERVAL 4 DAY),  1, 'PAID', 16980000),
+  (@customer_u1, @bk_inprog,  DATE_SUB(NOW(6), INTERVAL 7 DAY),  1, 'PAID',  6580000),
+  (@customer_u2, @bk_await,   DATE_SUB(NOW(6), INTERVAL 9 DAY),  1, 'PAID',  6580000),
+  (@customer_u1, @bk_comp_1,  DATE_SUB(NOW(6), INTERVAL 20 DAY), 1, 'PAID', 25470000)
+ON DUPLICATE KEY UPDATE `status` = 'PAID', `total_booking_tour_expense` = VALUES(`total_booking_tour_expense`);

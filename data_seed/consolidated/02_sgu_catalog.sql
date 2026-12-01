@@ -798,4 +798,68 @@ ORDER BY days.`n`, t.`id`;
 
 DROP TEMPORARY TABLE sgu_calendar_days;
 
+-- ============================================================
+-- SEED DATA: 6 HDV Demo Departures + Meeting Points (deterministic IDs 9001..9006)
+-- Zero cross-schema SQL; aligned with 03_sgu_order.sql & seed-hdv-demo.sql
+-- ============================================================
+SET @hdv_veh_29 = COALESCE((SELECT `id` FROM `vehicles` WHERE `id` = 'VH-OTO-29' LIMIT 1), (SELECT `id` FROM `vehicles` LIMIT 1));
+
+-- 9001: SCHEDULED unassigned (+3 days)
+INSERT INTO `tour_departure` (`id`, `available_seats`, `departure_date`, `return_date`, `tour_code`, `tour_id`, `capacity`, `version`, `operational_status`, `operating_vehicle_id`)
+SELECT 9001, 25, DATE_ADD(NOW(6), INTERVAL 3 DAY), DATE_ADD(NOW(6), INTERVAL 5 DAY), 'SGU-HDV-DEMO-SCHED', 1, 29, 0, 'OPEN', @hdv_veh_29
+WHERE NOT EXISTS (SELECT 1 FROM `tour_departure` WHERE `tour_code` = 'SGU-HDV-DEMO-SCHED');
+
+INSERT INTO `departure_meeting_point` (`departure_id`, `address`, `landmark`, `arrival_time`, `directions_url`, `updated_by`, `updated_at`, `revision_key`)
+VALUES (9001, '273 An Dương Vương, Quận 5, TP.HCM', 'Cổng chính ĐH Sài Gòn', '06:30', 'https://maps.google.com/?q=10.7599,106.6822', 1, NOW(6), '11111111-1111-1111-1111-111111111101')
+ON DUPLICATE KEY UPDATE `address` = VALUES(`address`), `updated_at` = NOW(6);
+
+-- 9002: BOARDING today (+45 minutes) with 2 pickup points
+INSERT INTO `tour_departure` (`id`, `available_seats`, `departure_date`, `return_date`, `tour_code`, `tour_id`, `capacity`, `version`, `operational_status`, `operating_vehicle_id`)
+SELECT 9002, 25, DATE_ADD(NOW(6), INTERVAL 45 MINUTE), DATE_ADD(NOW(6), INTERVAL 2 DAY), 'SGU-HDV-DEMO-BOARD', 1, 29, 0, 'OPEN', @hdv_veh_29
+WHERE NOT EXISTS (SELECT 1 FROM `tour_departure` WHERE `tour_code` = 'SGU-HDV-DEMO-BOARD');
+
+INSERT INTO `departure_meeting_point` (`departure_id`, `address`, `landmark`, `arrival_time`, `directions_url`, `updated_by`, `updated_at`, `revision_key`)
+VALUES (9002, '273 An Dương Vương, Quận 5, TP.HCM', 'Cổng chính ĐH Sài Gòn', '06:00', 'https://maps.google.com/?q=10.7599,106.6822', 1, NOW(6), '11111111-1111-1111-1111-111111111102')
+ON DUPLICATE KEY UPDATE `address` = VALUES(`address`), `updated_at` = NOW(6);
+
+INSERT INTO `departure_extra_meeting_point` (`departure_id`, `stop_order`, `address`, `landmark`, `arrival_time`, `directions_url`, `revision_key`)
+VALUES (9002, 1, 'Ngã tư Hàng Xanh, Bình Thạnh, TP.HCM', 'Trạm xăng Comeco Hàng Xanh', '06:25:00', 'https://maps.google.com/?q=10.8012,106.7114', '11111111-1111-1111-1111-111111111122')
+ON DUPLICATE KEY UPDATE `address` = VALUES(`address`);
+
+-- 9003: IN_PROGRESS (started 2 hours ago, returns in +2 days)
+INSERT INTO `tour_departure` (`id`, `available_seats`, `departure_date`, `return_date`, `tour_code`, `tour_id`, `capacity`, `version`, `operational_status`, `operating_vehicle_id`)
+SELECT 9003, 27, DATE_SUB(NOW(6), INTERVAL 2 HOUR), DATE_ADD(NOW(6), INTERVAL 2 DAY), 'SGU-HDV-DEMO-INPROG', 2, 29, 0, 'OPEN', @hdv_veh_29
+WHERE NOT EXISTS (SELECT 1 FROM `tour_departure` WHERE `tour_code` = 'SGU-HDV-DEMO-INPROG');
+
+INSERT INTO `departure_meeting_point` (`departure_id`, `address`, `landmark`, `arrival_time`, `directions_url`, `updated_by`, `updated_at`, `revision_key`)
+VALUES (9003, 'Nhà Văn hóa Thanh Niên, Quận 1, TP.HCM', 'Cổng số 4 Phạm Ngọc Thạch', '05:30', 'https://maps.google.com/?q=10.7826,106.6975', 1, NOW(6), '11111111-1111-1111-1111-111111111103')
+ON DUPLICATE KEY UPDATE `address` = VALUES(`address`), `updated_at` = NOW(6);
+
+-- 9004: AWAITING_CLOSEOUT (departed -3 days, returned -8 hours)
+INSERT INTO `tour_departure` (`id`, `available_seats`, `departure_date`, `return_date`, `tour_code`, `tour_id`, `capacity`, `version`, `operational_status`, `operating_vehicle_id`)
+SELECT 9004, 27, DATE_SUB(NOW(6), INTERVAL 3 DAY), DATE_SUB(NOW(6), INTERVAL 8 HOUR), 'SGU-HDV-DEMO-AWAIT', 2, 29, 0, 'OPEN', @hdv_veh_29
+WHERE NOT EXISTS (SELECT 1 FROM `tour_departure` WHERE `tour_code` = 'SGU-HDV-DEMO-AWAIT');
+
+INSERT INTO `departure_meeting_point` (`departure_id`, `address`, `landmark`, `arrival_time`, `directions_url`, `updated_by`, `updated_at`, `revision_key`)
+VALUES (9004, 'Sân bay Tân Sơn Nhất, Tân Bình, TP.HCM', 'Ga Quốc nội - Cổng D2', '07:00', 'https://maps.google.com/?q=10.8185,106.6588', 1, NOW(6), '11111111-1111-1111-1111-111111111104')
+ON DUPLICATE KEY UPDATE `address` = VALUES(`address`), `updated_at` = NOW(6);
+
+-- 9005: COMPLETED (departed -10 days, returned -8 days)
+INSERT INTO `tour_departure` (`id`, `available_seats`, `departure_date`, `return_date`, `tour_code`, `tour_id`, `capacity`, `version`, `operational_status`, `operating_vehicle_id`)
+SELECT 9005, 26, DATE_SUB(NOW(6), INTERVAL 10 DAY), DATE_SUB(NOW(6), INTERVAL 8 DAY), 'SGU-HDV-DEMO-COMP', 1, 29, 0, 'OPEN', @hdv_veh_29
+WHERE NOT EXISTS (SELECT 1 FROM `tour_departure` WHERE `tour_code` = 'SGU-HDV-DEMO-COMP');
+
+INSERT INTO `departure_meeting_point` (`departure_id`, `address`, `landmark`, `arrival_time`, `directions_url`, `updated_by`, `updated_at`, `revision_key`)
+VALUES (9005, '273 An Dương Vương, Quận 5, TP.HCM', 'Cổng chính ĐH Sài Gòn', '06:00', 'https://maps.google.com/?q=10.7599,106.6822', 1, NOW(6), '11111111-1111-1111-1111-111111111105')
+ON DUPLICATE KEY UPDATE `address` = VALUES(`address`), `updated_at` = NOW(6);
+
+-- 9006: DECLINED (+2 days, guide declined assignment)
+INSERT INTO `tour_departure` (`id`, `available_seats`, `departure_date`, `return_date`, `tour_code`, `tour_id`, `capacity`, `version`, `operational_status`, `operating_vehicle_id`)
+SELECT 9006, 29, DATE_ADD(NOW(6), INTERVAL 2 DAY), DATE_ADD(NOW(6), INTERVAL 4 DAY), 'SGU-HDV-DEMO-DECL', 2, 29, 0, 'OPEN', @hdv_veh_29
+WHERE NOT EXISTS (SELECT 1 FROM `tour_departure` WHERE `tour_code` = 'SGU-HDV-DEMO-DECL');
+
+INSERT INTO `departure_meeting_point` (`departure_id`, `address`, `landmark`, `arrival_time`, `directions_url`, `updated_by`, `updated_at`, `revision_key`)
+VALUES (9006, 'Công viên 23/9, Quận 1, TP.HCM', 'Khu B - Đối diện Phạm Ngũ Lão', '06:15', 'https://maps.google.com/?q=10.7684,106.6917', 1, NOW(6), '11111111-1111-1111-1111-111111111106')
+ON DUPLICATE KEY UPDATE `address` = VALUES(`address`), `updated_at` = NOW(6);
+
 SET FOREIGN_KEY_CHECKS = @sgu_previous_fk;

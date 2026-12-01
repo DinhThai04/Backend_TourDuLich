@@ -1,9 +1,8 @@
 -- ============================================================
--- Consolidated Schema: sgu_auth (10 tables)
+-- Consolidated Schema: sgu_auth (12 tables)
 -- Service: auth-service
--- Sources: sgu_auth.sql + 004_travel_operations.sql + V004, V006, V010, V011
---          + database_all.sql seed data (roles, permissions, permission_role,
---            users, invalidated_token, reviews)
+-- Sources: sgu_auth.sql + 004_travel_operations.sql + V004, V006, V010, V011, V018, V021, V022
+--          + database_all.sql seed data + HDV demo accounts/profiles/unavailability
 -- Zero cross-schema foreign keys or cross-schema SQL.
 -- ============================================================
 
@@ -93,6 +92,7 @@ CREATE TABLE IF NOT EXISTS `reviews` (
   `content` VARCHAR(1000) NOT NULL,
   `created_at` DATETIME(6) DEFAULT NULL,
   `rating` INT DEFAULT NULL,
+  `moderation_status` VARCHAR(16) NOT NULL DEFAULT 'APPROVED',
   `tour_id` BIGINT DEFAULT NULL, -- logical reference to sgu_catalog.tour (no cross-schema FK)
   `user_id` BIGINT DEFAULT NULL,
   PRIMARY KEY (`id`),
@@ -428,5 +428,70 @@ INSERT INTO `reviews` (`content`,`created_at`,`rating`,`tour_id`,`user_id`) VALU
 (CONVERT(0x4368c6b0c6a16e67207472c3ac6e6820c491c6b0e1bba363207468e1bbb163206869e1bb876e20c491e1baa77920c491e1bba72c20c49169e1bb836d20c491c3b36e2076c3a0206769e1bb9d206b68e1bb9f692068c3a06e682072c3b52072c3a06e672e205b5347552d44454d4f2d484953542d5431335d USING utf8mb4), TIMESTAMP(DATE_SUB(@sgu_today, INTERVAL 39 DAY),'12:00:00'), 5, 13, @sgu_u5),
 (CONVERT(0x54c6b02076e1baa56e206e6869e1bb87742074c3ac6e682c207175c3a1207472c3ac6e68207468616d2067696120746f757220746875e1baad6e207469e1bb876e2076c3a0206b68c3b46e672063c3b320636869207068c3ad2062e1baa574206e67e1bb9d2e205b5347552d44454d4f2d484953542d5431345d USING utf8mb4), TIMESTAMP(DATE_SUB(@sgu_today, INTERVAL 26 DAY),'12:00:00'), 5, 14, @sgu_u5),
 (CONVERT(0x43687579e1babf6e20c4916920c491c3a16e67206e68e1bb9b2c206d6f6e672063c3b3207468c3aa6d207468e1bb9d69206769616e206368e1bba57020e1baa36e682074e1baa1692063c3a16320c49169e1bb836d207468616d207175616e2e205b5347552d44454d4f2d484953542d5431355d USING utf8mb4), TIMESTAMP(DATE_SUB(@sgu_today, INTERVAL 11 DAY),'12:00:00'), 4, 15, @sgu_u5);
+
+-- ============================================================
+-- SEED DATA: HDV & Operations Demo Accounts (aligned with seed-hdv-demo.sql)
+-- Password for all HDV / Dispatcher accounts: user12345
+-- Deterministic IDs: 13=dieu_hanh, 14=hdv_an, 15=hdv_binh, 16=hdv_chi
+-- ============================================================
+SET @demo_pw    = '$2a$10$AaQ5Lv1G8p40bxPT6gxV6.96boUpi2iPkXG75O/T7TCp4k7k660L6';
+SET @role_guide = (SELECT `id` FROM `roles` WHERE `name` = 'Hướng dẫn viên' LIMIT 1);
+SET @role_ops   = (SELECT `id` FROM `roles` WHERE `name` = 'Điều hành viên' LIMIT 1);
+
+INSERT INTO `users` (`id`, `username`, `email`, `password`, `phone`, `address`, `role_id`, `status`, `provider`, `must_change_password`)
+SELECT 13, 'dieu_hanh', 'dieu.hanh@sgu-tour.example', @demo_pw, '0908000010', 'TP. Hồ Chí Minh', @role_ops, 'ACTIVE', 'LOCAL', 0
+WHERE NOT EXISTS (SELECT 1 FROM `users` WHERE `email` = 'dieu.hanh@sgu-tour.example');
+
+INSERT INTO `users` (`id`, `username`, `email`, `password`, `phone`, `address`, `role_id`, `status`, `provider`, `must_change_password`)
+SELECT 14, 'hdv_an', 'hdv.an@sgu-tour.example', @demo_pw, '0908000101', 'TP. Hồ Chí Minh', @role_guide, 'ACTIVE', 'LOCAL', 0
+WHERE NOT EXISTS (SELECT 1 FROM `users` WHERE `email` = 'hdv.an@sgu-tour.example');
+SET @hdv_an_id = (SELECT `id` FROM `users` WHERE `email` = 'hdv.an@sgu-tour.example' LIMIT 1);
+
+INSERT INTO `tour_guide_profile`
+  (`user_id`, `guide_code`, `full_name`, `license_no`, `license_type`, `license_expiry`, `languages_json`, `specialties`, `public_phone`, `avatar_url`, `emergency_contact`, `availability_status`, `notes`, `updated_at`)
+VALUES
+  (@hdv_an_id, 'HDV-0001', 'Nguyễn Minh An', '179240001', 'QUOC_TE', DATE_ADD(CURDATE(), INTERVAL 365 DAY), '["vi","en"]', 'Miền Trung, Di sản UNESCO, Phú Quốc', '0908000101', NULL, '0908999101 (Gia đình)', 'ACTIVE', 'Hướng dẫn viên tuyến quốc tế & đoàn doanh nghiệp.', NOW(6))
+ON DUPLICATE KEY UPDATE
+  `full_name` = VALUES(`full_name`),
+  `license_expiry` = VALUES(`license_expiry`),
+  `availability_status` = 'ACTIVE',
+  `updated_at` = NOW(6);
+
+INSERT INTO `users` (`id`, `username`, `email`, `password`, `phone`, `address`, `role_id`, `status`, `provider`, `must_change_password`)
+SELECT 15, 'hdv_binh', 'hdv.binh@sgu-tour.example', @demo_pw, '0908000102', 'Đà Nẵng', @role_guide, 'ACTIVE', 'LOCAL', 0
+WHERE NOT EXISTS (SELECT 1 FROM `users` WHERE `email` = 'hdv.binh@sgu-tour.example');
+SET @hdv_binh_id = (SELECT `id` FROM `users` WHERE `email` = 'hdv.binh@sgu-tour.example' LIMIT 1);
+
+INSERT INTO `tour_guide_profile`
+  (`user_id`, `guide_code`, `full_name`, `license_no`, `license_type`, `license_expiry`, `languages_json`, `specialties`, `public_phone`, `avatar_url`, `emergency_contact`, `availability_status`, `notes`, `updated_at`)
+VALUES
+  (@hdv_binh_id, 'HDV-0002', 'Trần Quốc Bình', '148220045', 'NOI_DIA', DATE_ADD(CURDATE(), INTERVAL 20 DAY), '["vi","en","zh"]', 'Đà Lạt, Nha Trang, Tây Nguyên', '0908000102', NULL, '0908999102 (Người thân)', 'ACTIVE', 'Thẻ nội địa sắp hết hạn trong 20 ngày, cần gia hạn.', NOW(6))
+ON DUPLICATE KEY UPDATE
+  `full_name` = VALUES(`full_name`),
+  `license_expiry` = VALUES(`license_expiry`),
+  `availability_status` = 'ACTIVE',
+  `updated_at` = NOW(6);
+
+INSERT INTO `users` (`id`, `username`, `email`, `password`, `phone`, `address`, `role_id`, `status`, `provider`, `must_change_password`)
+SELECT 16, 'hdv_chi', 'hdv.chi@sgu-tour.example', @demo_pw, '0908000103', 'Hà Nội', @role_guide, 'ACTIVE', 'LOCAL', 0
+WHERE NOT EXISTS (SELECT 1 FROM `users` WHERE `email` = 'hdv.chi@sgu-tour.example');
+SET @hdv_chi_id = (SELECT `id` FROM `users` WHERE `email` = 'hdv.chi@sgu-tour.example' LIMIT 1);
+
+INSERT INTO `tour_guide_profile`
+  (`user_id`, `guide_code`, `full_name`, `license_no`, `license_type`, `license_expiry`, `languages_json`, `specialties`, `public_phone`, `avatar_url`, `emergency_contact`, `availability_status`, `notes`, `updated_at`)
+VALUES
+  (@hdv_chi_id, 'HDV-0003', 'Lê Thị Kim Chi', '101230088', 'NOI_DIA', DATE_ADD(CURDATE(), INTERVAL 180 DAY), '["vi","ja"]', 'Hà Nội, Hạ Long, Sa Pa', '0908000103', NULL, '0908999103 (Gia đình)', 'ON_LEAVE', 'Đang nghỉ phép năm theo kế hoạch.', NOW(6))
+ON DUPLICATE KEY UPDATE
+  `full_name` = VALUES(`full_name`),
+  `license_expiry` = VALUES(`license_expiry`),
+  `availability_status` = 'ON_LEAVE',
+  `updated_at` = NOW(6);
+
+INSERT INTO `guide_unavailability` (`user_id`, `start_at`, `end_at`, `reason`, `status`)
+SELECT @hdv_chi_id, DATE_SUB(NOW(6), INTERVAL 1 DAY), DATE_ADD(NOW(6), INTERVAL 7 DAY), 'Nghỉ phép năm (demo)', 'APPROVED'
+WHERE NOT EXISTS (
+  SELECT 1 FROM `guide_unavailability`
+  WHERE `user_id` = @hdv_chi_id AND `reason` = 'Nghỉ phép năm (demo)'
+);
 
 SET FOREIGN_KEY_CHECKS = @sgu_previous_fk;

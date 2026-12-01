@@ -1,0 +1,982 @@
+// SGU Tour — Consolidated 5-Service / 3-Schema ERD (DBML for https://dbdiagram.io)
+// Total: 82 tables (sgu_auth: 12, sgu_catalog: 21, sgu_order: 49), 22 intra-schema FKs, 0 cross-schema FKs
+
+// ==================== SGU_AUTH (12 tables) ====================
+Table sgu_auth.auth_inbox {
+  consumer varchar(120) [pk]
+  event_id varchar(36) [pk]
+  event_type varchar(120) [not null]
+  received_at datetime(6) [not null]
+  processed_at datetime(6)
+}
+
+Table sgu_auth.auth_outbox {
+  id bigint [pk]
+  event_id varchar(36) [unique, not null]
+  event_type varchar(120) [not null]
+  aggregate_type varchar(80) [not null]
+  aggregate_id varchar(80) [not null]
+  aggregate_version int [not null]
+  correlation_id varchar(80)
+  causation_id varchar(80)
+  payload json [not null]
+  status varchar(20) [not null]
+  attempts int [not null]
+  available_at datetime(6) [not null]
+  published_at datetime(6)
+  last_error varchar(1000)
+  created_at datetime(6) [not null]
+}
+
+Table sgu_auth.guide_unavailability {
+  id bigint [pk]
+  user_id bigint [not null]
+  start_at datetime(6) [not null]
+  end_at datetime(6) [not null]
+  reason varchar(500)
+  status varchar(20) [not null]
+}
+
+Table sgu_auth.invalidated_token {
+  id varchar(255) [pk]
+  expiry_time datetime(6)
+}
+
+Table sgu_auth.operation_audit {
+  id bigint [pk]
+  area varchar(40) [not null]
+  target_id bigint [not null]
+  actor_id int [not null]
+  before_value varchar(2000)
+  after_value varchar(2000)
+  created_at datetime(6) [not null]
+}
+
+Table sgu_auth.permission_role {
+  role_id bigint [not null]
+  permission_id bigint [not null]
+}
+
+Table sgu_auth.permissions {
+  id bigint [pk]
+  code varchar(100) [unique, not null]
+  api_path varchar(255)
+  method varchar(255)
+  module varchar(255)
+  name varchar(255)
+}
+
+Table sgu_auth.reviews {
+  id bigint [pk]
+  content varchar(1000) [not null]
+  created_at datetime(6)
+  rating int
+  tour_id bigint
+  user_id bigint
+}
+
+Table sgu_auth.roles {
+  id bigint [pk]
+  active bit(1) [not null]
+  description varchar(255)
+  name varchar(255) [unique]
+}
+
+Table sgu_auth.tour_guide_profile {
+  user_id bigint [pk]
+  guide_code varchar(32) [unique, not null]
+  full_name varchar(120) [not null]
+  license_no varchar(64)
+  license_type varchar(16)
+  license_expiry date
+  languages_json json
+  specialties varchar(500)
+  public_phone varchar(30)
+  avatar_url varchar(500)
+  emergency_contact varchar(200)
+  availability_status varchar(20) [not null]
+  notes varchar(1000)
+  updated_at datetime(6) [not null]
+}
+
+Table sgu_auth.user_account_event {
+  id bigint [pk]
+  target_user_id bigint [not null]
+  actor_id bigint [not null]
+  action varchar(20) [not null]
+  previous_status varchar(20)
+  new_status varchar(20)
+  reason varchar(1000) [not null]
+  created_at datetime(6) [not null]
+}
+
+Table sgu_auth.users {
+  id bigint [pk]
+  address varchar(255)
+  date_of_birth date
+  avatar varchar(255)
+  avatar_version bigint [not null]
+  email varchar(255) [unique, not null]
+  google_id varchar(255)
+  password varchar(255) [not null]
+  phone varchar(255)
+  provider varchar(255)
+  username varchar(50) [unique, not null]
+  role_id bigint
+  status varchar(20) [not null]
+  must_change_password tinyint(1) [not null]
+}
+
+Ref: sgu_auth.guide_unavailability.user_id > sgu_auth.users.id
+Ref: sgu_auth.permission_role.permission_id > sgu_auth.permissions.id
+Ref: sgu_auth.permission_role.role_id > sgu_auth.roles.id
+Ref: sgu_auth.reviews.user_id > sgu_auth.users.id
+Ref: sgu_auth.tour_guide_profile.user_id > sgu_auth.users.id
+Ref: sgu_auth.users.role_id > sgu_auth.roles.id
+
+// ==================== SGU_CATALOG (21 tables) ====================
+Table sgu_catalog.avatar_media_lock {
+  owner_id varchar(19) [pk]
+  deleted_at datetime(6)
+  avatar_version bigint [not null]
+}
+
+Table sgu_catalog.departure_extra_meeting_point {
+  departure_id int [pk]
+  stop_order int [pk]
+  address varchar(300) [not null]
+  landmark varchar(300)
+  arrival_time time
+  directions_url varchar(1000)
+  revision_key char(36)
+}
+
+Table sgu_catalog.departure_hold {
+  hold_id varchar(36) [pk]
+  departure_id int [not null]
+  booking_id int [not null]
+  seats int [not null]
+  status varchar(20) [not null]
+  expires_at datetime(6) [not null]
+  version bigint [not null]
+  created_at datetime(6) [not null]
+}
+
+Table sgu_catalog.departure_meeting_point {
+  departure_id int [pk]
+  address varchar(500) [not null]
+  landmark varchar(300)
+  arrival_time varchar(100)
+  directions_url varchar(1000)
+  updated_by int
+  updated_at datetime(6) [not null]
+  revision_key char(36)
+}
+
+Table sgu_catalog.file_inbox {
+  consumer varchar(120) [pk]
+  event_id varchar(36) [pk]
+  event_type varchar(120) [not null]
+  received_at datetime(6) [not null]
+  processed_at datetime(6)
+}
+
+Table sgu_catalog.file_mgmt {
+  id varchar(255) [pk]
+  content_type varchar(255)
+  location_id int [unique]
+  md5_checksum varchar(255)
+  owner_id varchar(255) [not null]
+  path varchar(255)
+  size bigint
+  tour_id varchar(255) [not null]
+  url varchar(255)
+  avatar_owner_id varchar(19) [unique]
+}
+
+Table sgu_catalog.file_outbox {
+  id bigint [pk]
+  event_id varchar(36) [unique, not null]
+  event_type varchar(120) [not null]
+  aggregate_type varchar(80) [not null]
+  aggregate_id varchar(80) [not null]
+  aggregate_version int [not null]
+  correlation_id varchar(80)
+  causation_id varchar(80)
+  payload json [not null]
+  status varchar(20) [not null]
+  attempts int [not null]
+  available_at datetime(6) [not null]
+  published_at datetime(6)
+  last_error varchar(1000)
+  created_at datetime(6) [not null]
+}
+
+Table sgu_catalog.file_reference {
+  id bigint [pk]
+  file_id varchar(36) [not null]
+  owner_type varchar(20) [not null]
+  owner_id varchar(80) [not null]
+  created_at datetime(6) [not null]
+}
+
+Table sgu_catalog.itinerary {
+  id int [pk]
+  day_number int [not null]
+  description mediumtext [not null]
+  meal varchar(255) [not null]
+  title varchar(255) [not null]
+  tour_id int [not null]
+}
+
+Table sgu_catalog.location {
+  id int [pk]
+  city varchar(255) [not null]
+  img varchar(255) [not null]
+  type enum('DEPARTURE','DESTINATION') [not null]
+}
+
+Table sgu_catalog.operation_audit {
+  id bigint [pk]
+  entity_type varchar(50) [not null]
+  entity_id varchar(64) [not null]
+  action varchar(64) [not null]
+  actor_id int
+  reason text
+  before_json longtext
+  after_json longtext
+  created_at datetime(6) [not null]
+}
+
+Table sgu_catalog.prices {
+  id bigint [pk]
+  adult_price decimal(15,2) [not null]
+  child_price decimal(15,2) [not null]
+  infant_price decimal(15,2) [not null]
+  single_supplement_price decimal(15,2) [not null]
+  toddler_price decimal(15,2) [not null]
+}
+
+Table sgu_catalog.pricing_inbox {
+  consumer varchar(120) [pk]
+  event_id varchar(36) [pk]
+  event_type varchar(120) [not null]
+  received_at datetime(6) [not null]
+  processed_at datetime(6)
+}
+
+Table sgu_catalog.pricing_outbox {
+  id bigint [pk]
+  event_id varchar(36) [unique, not null]
+  event_type varchar(120) [not null]
+  aggregate_type varchar(80) [not null]
+  aggregate_id varchar(80) [not null]
+  aggregate_version int [not null]
+  correlation_id varchar(80)
+  causation_id varchar(80)
+  payload json [not null]
+  status varchar(20) [not null]
+  attempts int [not null]
+  available_at datetime(6) [not null]
+  published_at datetime(6)
+  last_error varchar(1000)
+  created_at datetime(6) [not null]
+}
+
+Table sgu_catalog.tour {
+  id int [pk]
+  base_price decimal(15,2) [not null]
+  description varchar(255) [not null]
+  duration int [not null]
+  price_id bigint [not null]
+  tour_program varchar(255) [not null]
+  tour_title varchar(255) [not null]
+  departure_location_id int [not null]
+  destination_id int [not null]
+  vehicle_id varchar(255) [not null]
+}
+
+Table sgu_catalog.tour_departure {
+  id int [pk]
+  available_seats smallint [not null]
+  departure_date datetime(6) [not null]
+  return_date datetime(6) [not null]
+  tour_code varchar(255) [not null]
+  tour_id int [not null]
+  capacity int
+  version bigint [not null]
+  operational_status varchar(20) [not null]
+  operating_vehicle_id varchar(255)
+}
+
+Table sgu_catalog.tour_image_ids {
+  tour_id int [not null]
+  image_id varchar(255)
+}
+
+Table sgu_catalog.tour_inbox {
+  consumer varchar(120) [pk]
+  event_id varchar(36) [pk]
+  event_type varchar(120) [not null]
+  received_at datetime(6) [not null]
+  processed_at datetime(6)
+}
+
+Table sgu_catalog.tour_media_lock {
+  tour_id varchar(9) [pk]
+  deleted_at datetime(6)
+}
+
+Table sgu_catalog.tour_outbox {
+  id bigint [pk]
+  event_id varchar(36) [unique, not null]
+  event_type varchar(120) [not null]
+  aggregate_type varchar(80) [not null]
+  aggregate_id varchar(80) [not null]
+  aggregate_version int [not null]
+  correlation_id varchar(80)
+  causation_id varchar(80)
+  payload json [not null]
+  status varchar(20) [not null]
+  attempts int [not null]
+  available_at datetime(6) [not null]
+  published_at datetime(6)
+  last_error varchar(1000)
+  created_at datetime(6) [not null]
+}
+
+Table sgu_catalog.vehicles {
+  id varchar(255) [pk]
+  vehicle_type varchar(255) [not null]
+  capacity int
+}
+
+Ref: sgu_catalog.departure_extra_meeting_point.departure_id > sgu_catalog.tour_departure.id
+Ref: sgu_catalog.departure_meeting_point.departure_id > sgu_catalog.tour_departure.id
+Ref: sgu_catalog.itinerary.tour_id > sgu_catalog.tour.id
+Ref: sgu_catalog.tour.departure_location_id > sgu_catalog.location.id
+Ref: sgu_catalog.tour.destination_id > sgu_catalog.location.id
+Ref: sgu_catalog.tour.vehicle_id > sgu_catalog.vehicles.id
+Ref: sgu_catalog.tour_departure.operating_vehicle_id > sgu_catalog.vehicles.id
+Ref: sgu_catalog.tour_departure.tour_id > sgu_catalog.tour.id
+Ref: sgu_catalog.tour_image_ids.tour_id > sgu_catalog.tour.id
+
+// ==================== SGU_ORDER (49 tables) ====================
+Table sgu_order.booking {
+  id int [pk]
+  account_id int [not null]
+  created_at datetime(6) [not null]
+  status enum('PENDING_PAYMENT','CONFIRMED','CANCELLED','EXPIRED') [not null]
+  tour_departure_id int [not null]
+  client_key varchar(80) [unique]
+}
+
+Table sgu_order.booking_change {
+  id bigint [pk]
+  client_key varchar(80) [unique, not null]
+  booking_id int [not null]
+  account_id int [not null]
+  kind varchar(20) [not null]
+  shop_change_id bigint
+  source_departure_id int [not null]
+  target_departure_id int [not null]
+  source_departure_at datetime(6) [not null]
+  source_return_at datetime(6) [not null]
+  target_departure_at datetime(6) [not null]
+  target_return_at datetime(6) [not null]
+  status varchar(30) [not null]
+  active_key tinyint
+  version bigint [not null]
+  reason varchar(1000) [not null]
+  requested_by int [not null]
+  created_at datetime(6) [not null]
+  updated_at datetime(6) [not null]
+  consent_source varchar(30)
+  consent_note varchar(1000)
+  refund_requested tinyint(1) [not null]
+  applied_at datetime(6)
+  refund_amount decimal(19,0)
+  refund_reference varchar(191) [unique]
+  refund_recorded_by int
+  refund_recorded_at datetime(6)
+}
+
+Table sgu_order.booking_change_event {
+  id bigint [pk]
+  booking_change_id bigint [not null]
+  actor_id int [not null]
+  action varchar(40) [not null]
+  note varchar(1000) [not null]
+  created_at datetime(6) [not null]
+}
+
+Table sgu_order.booking_dead_letter {
+  id bigint [pk]
+  message_id varchar(100) [not null]
+  event_type varchar(100) [not null]
+  payload longtext
+  error text
+  created_at datetime(6) [not null]
+}
+
+Table sgu_order.booking_inbox {
+  consumer varchar(120) [pk]
+  event_id varchar(36) [pk]
+  event_type varchar(120) [not null]
+  received_at datetime(6) [not null]
+  processed_at datetime(6)
+}
+
+Table sgu_order.booking_outbox {
+  id bigint [pk]
+  event_id varchar(36) [unique, not null]
+  event_type varchar(120) [not null]
+  aggregate_type varchar(80) [not null]
+  aggregate_id varchar(80) [not null]
+  aggregate_version int [not null]
+  correlation_id varchar(80)
+  causation_id varchar(80)
+  payload json [not null]
+  status varchar(20) [not null]
+  attempts int [not null]
+  available_at datetime(6) [not null]
+  published_at datetime(6)
+  last_error varchar(1000)
+  created_at datetime(6) [not null]
+}
+
+Table sgu_order.booking_pickup_snapshot {
+  booking_id int [pk]
+  departure_id int [not null]
+  address varchar(300) [not null]
+  landmark varchar(300)
+  arrival_time time
+  directions_url varchar(1000)
+  confirmed_at datetime [not null]
+  meeting_point_id char(64)
+}
+
+Table sgu_order.booking_price_snapshot {
+  booking_id int [pk]
+  price_id bigint [not null]
+  adult_price decimal(15,2) [not null]
+  child_price decimal(15,2) [not null]
+  toddler_price decimal(15,2) [not null]
+  infant_price decimal(15,2) [not null]
+  single_supplement_price decimal(15,2) [not null]
+  total_amount decimal(19,0) [not null]
+  currency varchar(3) [not null]
+  snapshot_at datetime(6) [not null]
+}
+
+Table sgu_order.booking_reservation {
+  booking_id int [pk]
+  departure_id int [not null]
+  departure_at datetime(6) [not null]
+  seats int [not null]
+  status varchar(20) [not null]
+  expires_at datetime(6) [not null]
+  reminder_one_at datetime(6)
+  reminder_two_at datetime(6)
+  cancel_reason varchar(40)
+  created_at datetime(6) [not null]
+  updated_at datetime(6) [not null]
+}
+
+Table sgu_order.booking_saga {
+  id varchar(36) [pk]
+  saga_type varchar(80) [not null]
+  aggregate_id varchar(80) [not null]
+  status varchar(30) [not null]
+  current_step varchar(120) [not null]
+  payload json [not null]
+  attempts int [not null]
+  last_error varchar(1000)
+  created_at datetime(6) [not null]
+  updated_at datetime(6) [not null]
+}
+
+Table sgu_order.customer {
+  id int [pk]
+  address varchar(255)
+  booking_type enum('ADULT','CHILD','TODDLER','INFANT') [not null]
+  birthdate date [not null]
+  full_name varchar(255) [not null]
+  gender bit(1)
+  status enum('BOOKED','TRAVELING','COMPLETE') [not null]
+  booking_id int [not null]
+  guardian_name varchar(100)
+  guardian_phone varchar(11)
+}
+
+Table sgu_order.departure_attendance {
+  departure_id int [pk]
+  customer_id int [pk]
+  status varchar(20) [not null]
+  updated_at datetime [not null]
+  updated_by int [not null]
+  note varchar(500)
+  method varchar(16) [not null]
+}
+
+Table sgu_order.departure_change {
+  id bigint [pk]
+  client_key varchar(36) [unique, not null]
+  source_departure_id int [not null]
+  target_departure_id int [not null]
+  reason_code varchar(40) [not null]
+  reason varchar(1000) [not null]
+  evidence varchar(1000) [not null]
+  response_deadline datetime(6) [not null]
+  status varchar(20) [not null]
+  created_by int [not null]
+  created_at datetime(6) [not null]
+  completed_at datetime(6)
+}
+
+Table sgu_order.departure_guide_assignment {
+  departure_id int [pk]
+  guide_account_id int [not null]
+  assigned_by int [not null]
+  assigned_at datetime [not null]
+  status varchar(20) [not null]
+  responded_at datetime
+  decline_reason varchar(500)
+}
+
+Table sgu_order.departure_guide_lock {
+  guide_id int [pk]
+}
+
+Table sgu_order.departure_incident {
+  id bigint [pk]
+  departure_id int [not null]
+  reported_by int [not null]
+  severity varchar(16) [not null]
+  category varchar(40) [not null]
+  title varchar(200) [not null]
+  description varchar(2000) [not null]
+  status varchar(20) [not null]
+  resolved_by int
+  resolved_at datetime
+  resolution_note varchar(1000)
+  created_at datetime [not null]
+  updated_at datetime [not null]
+}
+
+Table sgu_order.departure_itinerary_progress {
+  departure_id int [pk]
+  itinerary_id int [pk]
+  status varchar(24) [not null]
+  actual_time datetime
+  note varchar(500)
+  updated_by int [not null]
+  updated_at datetime [not null]
+}
+
+Table sgu_order.departure_manifest {
+  departure_id int [pk]
+  completed_at datetime
+  completed_by int
+  closeout_note varchar(500)
+  outcome varchar(40)
+  actual_departure_at datetime(6)
+  confirmed_by int
+}
+
+Table sgu_order.departure_operation_event {
+  id bigint [pk]
+  departure_id int [not null]
+  actor_id int [not null]
+  action varchar(40) [not null]
+  note varchar(1000)
+  created_at datetime [not null]
+}
+
+Table sgu_order.departure_trip_report {
+  departure_id int [pk]
+  guide_id int [not null]
+  status varchar(24) [not null]
+  summary varchar(2000) [not null]
+  incident_note varchar(1000)
+  handover_note varchar(1000)
+  submitted_at datetime
+  reviewed_by int
+  reviewed_at datetime
+  admin_comment varchar(500)
+}
+
+Table sgu_order.invoice {
+  id int [pk]
+  account_id int [not null]
+  booking_id int [unique, not null]
+  day_of_pay datetime(6) [not null]
+  pay_method_id int [not null]
+  status enum('PAID','PENDING','REFUNDED') [not null]
+  total_booking_tour_expense decimal(19,0) [not null]
+}
+
+Table sgu_order.invoice_dead_letter {
+  id bigint [pk]
+  message_id varchar(100) [not null]
+  event_type varchar(100) [not null]
+  payload longtext
+  error text
+  created_at datetime(6) [not null]
+}
+
+Table sgu_order.invoice_inbox {
+  consumer varchar(120) [pk]
+  event_id varchar(36) [pk]
+  event_type varchar(120) [not null]
+  received_at datetime(6) [not null]
+  processed_at datetime(6)
+}
+
+Table sgu_order.invoice_outbox {
+  id bigint [pk]
+  event_id varchar(36) [unique, not null]
+  event_type varchar(120) [not null]
+  aggregate_type varchar(80) [not null]
+  aggregate_id varchar(80) [not null]
+  aggregate_version int [not null]
+  correlation_id varchar(80)
+  causation_id varchar(80)
+  payload json [not null]
+  status varchar(20) [not null]
+  attempts int [not null]
+  available_at datetime(6) [not null]
+  published_at datetime(6)
+  last_error varchar(1000)
+  created_at datetime(6) [not null]
+}
+
+Table sgu_order.mail_delivery_attempt {
+  id bigint [pk]
+  outbox_id bigint [not null]
+  attempt_no int [not null]
+  status varchar(20) [not null]
+  error varchar(1000)
+  sent_at datetime(6) [not null]
+}
+
+Table sgu_order.mail_outbox {
+  id bigint [pk]
+  event_key varchar(191) [unique, not null]
+  event_type varchar(40) [not null]
+  source_service varchar(40) [not null]
+  booking_id int
+  account_id int
+  recipient varchar(254) [not null]
+  payload longtext [not null]
+  scheduled_at datetime(6) [not null]
+  status varchar(20) [not null]
+  attempt_count int [not null]
+  next_attempt_at datetime(6) [not null]
+  claim_token varchar(36)
+  locked_until datetime(6)
+  sent_at datetime(6)
+  last_error varchar(500)
+  created_at datetime(6) [not null]
+  updated_at datetime(6) [not null]
+}
+
+Table sgu_order.mail_suppression {
+  email varchar(200) [pk]
+  reason varchar(100) [not null]
+  created_at datetime(6) [not null]
+}
+
+Table sgu_order.mail_template {
+  id varchar(36) [pk]
+  code varchar(80) [unique, not null]
+  subject varchar(200) [not null]
+  body_html text [not null]
+  body_text text
+  variables json
+  created_at datetime(6) [not null]
+  updated_at datetime(6) [not null]
+}
+
+Table sgu_order.momo_transaction {
+  order_id varchar(32) [pk]
+  request_id varchar(32) [unique, not null]
+  booking_id int [not null]
+  account_id int [not null]
+  amount_vnd bigint [not null]
+  status varchar(16) [not null]
+  created_at datetime(6) [not null]
+  expires_at datetime(6) [not null]
+  trans_id bigint
+  result_code int
+}
+
+Table sgu_order.notification_dead_letter {
+  message_id varchar(36) [pk]
+  event_type varchar(120) [not null]
+  payload longtext [not null]
+  headers json
+  error varchar(1000) [not null]
+  attempts int [not null]
+  created_at datetime(6) [not null]
+}
+
+Table sgu_order.notification_inbox {
+  consumer varchar(120) [pk]
+  event_id varchar(36) [pk]
+  event_type varchar(120) [not null]
+  received_at datetime(6) [not null]
+  processed_at datetime(6)
+}
+
+Table sgu_order.notification_outbox {
+  id bigint [pk]
+  event_id varchar(36) [unique, not null]
+  event_type varchar(120) [not null]
+  aggregate_type varchar(80) [not null]
+  aggregate_id varchar(80) [not null]
+  aggregate_version int [not null]
+  correlation_id varchar(80)
+  causation_id varchar(80)
+  payload json [not null]
+  status varchar(20) [not null]
+  attempts int [not null]
+  available_at datetime(6) [not null]
+  published_at datetime(6)
+  last_error varchar(1000)
+  created_at datetime(6) [not null]
+}
+
+Table sgu_order.operation_audit {
+  id bigint [pk]
+  actor_id varchar(80) [not null]
+  action varchar(120) [not null]
+  entity_type varchar(80) [not null]
+  entity_id varchar(80) [not null]
+  detail json
+  correlation_id varchar(80)
+  causation_id varchar(80)
+  occurred_at datetime(6) [not null]
+  actor_type varchar(16)
+  actor_name varchar(160)
+  actor_role varchar(100)
+  action_group varchar(24)
+  target_label varchar(160)
+  summary varchar(240)
+  reason varchar(1000)
+  before_json json
+  after_json json
+  created_at datetime(6)
+}
+
+Table sgu_order.ops_booking {
+  booking_id int [pk]
+  account_id bigint [not null]
+  departure_id int [not null]
+  tour_id int [not null]
+  tour_code varchar(40)
+  status varchar(20) [not null]
+  seats int [not null]
+  amount bigint [not null]
+  created_at datetime(6) [not null]
+  confirmed_at datetime(6)
+  cancelled_at datetime(6)
+  last_updated datetime(6) [not null]
+  refund_amount bigint
+  refunded_at datetime(6)
+}
+
+Table sgu_order.ops_invoice {
+  invoice_id int [pk]
+  booking_id int [not null]
+  account_id bigint [not null]
+  status varchar(20) [not null]
+  amount bigint [not null]
+  issued_at datetime(6) [not null]
+  paid_at datetime(6)
+}
+
+Table sgu_order.ops_payment {
+  payment_id int [pk]
+  booking_id int [not null]
+  account_id bigint [not null]
+  provider varchar(20) [not null]
+  status varchar(20) [not null]
+  amount bigint [not null]
+  txn_ref varchar(80)
+  paid_at datetime(6)
+  created_at datetime(6) [not null]
+  refund_amount bigint
+  refunded_at datetime(6)
+}
+
+Table sgu_order.ops_refund {
+  refund_id varchar(36) [pk]
+  booking_id int [not null]
+  source varchar(20) [not null]
+  amount bigint [not null]
+  status varchar(20) [not null]
+  refunded_at datetime(6) [not null]
+  created_at datetime(6) [not null]
+}
+
+Table sgu_order.ops_tour {
+  tour_id int [pk]
+  tour_code varchar(40)
+  departure_id int [pk]
+  departure_date datetime(6) [not null]
+  capacity int
+  available_seats int
+  operational_status varchar(20)
+  booked_seats int
+  held_seats int
+  last_updated datetime(6) [not null]
+}
+
+Table sgu_order.ops_user {
+  user_id bigint [pk]
+  email varchar(200)
+  status varchar(20) [not null]
+  role varchar(80)
+  total_bookings int
+  total_spent bigint
+  last_active datetime(6)
+}
+
+Table sgu_order.payment {
+  id int [pk]
+  method int
+  account_id int [not null]
+  booking_id int [not null]
+  day_of_pay datetime(6) [not null]
+  pay_method_id int [not null]
+  status enum('PENDING','UNPAID','PAID','REFUNDED') [not null]
+  total_booking_tour_expense decimal(19,0) [not null]
+}
+
+Table sgu_order.payment_inbox {
+  consumer varchar(120) [pk]
+  event_id varchar(36) [pk]
+  event_type varchar(120) [not null]
+  received_at datetime(6) [not null]
+  processed_at datetime(6)
+}
+
+Table sgu_order.payment_outbox {
+  id bigint [pk]
+  event_id varchar(36) [unique, not null]
+  event_type varchar(120) [not null]
+  aggregate_type varchar(80) [not null]
+  aggregate_id varchar(80) [not null]
+  aggregate_version int [not null]
+  correlation_id varchar(80)
+  causation_id varchar(80)
+  payload json [not null]
+  status varchar(20) [not null]
+  attempts int [not null]
+  available_at datetime(6) [not null]
+  published_at datetime(6)
+  last_error varchar(1000)
+  created_at datetime(6) [not null]
+}
+
+Table sgu_order.payment_reconciliation {
+  txn_ref varchar(32) [pk]
+  booking_id int [not null]
+  reason varchar(100) [not null]
+  status varchar(20) [not null]
+  provider_paid_at datetime(6) [not null]
+  amount_vnd bigint [not null]
+  created_at datetime(6) [not null]
+}
+
+Table sgu_order.payment_reconciliation_event {
+  id bigint [pk]
+  txn_ref varchar(32) [not null]
+  booking_id int [not null]
+  actor_id bigint [not null]
+  action varchar(24) [not null]
+  amount_vnd bigint [not null]
+  reference varchar(100) [not null]
+  note varchar(1000) [not null]
+  created_at datetime(6) [not null]
+}
+
+Table sgu_order.payment_saga {
+  id varchar(36) [pk]
+  saga_type varchar(80) [not null]
+  aggregate_id varchar(80) [not null]
+  status varchar(30) [not null]
+  current_step varchar(120) [not null]
+  payload json [not null]
+  attempts int [not null]
+  last_error varchar(1000)
+  created_at datetime(6) [not null]
+  updated_at datetime(6) [not null]
+}
+
+Table sgu_order.reporting_inbox {
+  consumer varchar(120) [pk]
+  event_id varchar(36) [pk]
+  event_type varchar(120) [not null]
+  received_at datetime(6) [not null]
+  processed_at datetime(6)
+}
+
+Table sgu_order.reporting_outbox {
+  id bigint [pk]
+  event_id varchar(36) [unique, not null]
+  event_type varchar(120) [not null]
+  aggregate_type varchar(80) [not null]
+  aggregate_id varchar(80) [not null]
+  aggregate_version int [not null]
+  correlation_id varchar(80)
+  causation_id varchar(80)
+  payload json [not null]
+  status varchar(20) [not null]
+  attempts int [not null]
+  available_at datetime(6) [not null]
+  published_at datetime(6)
+  last_error varchar(1000)
+  created_at datetime(6) [not null]
+}
+
+Table sgu_order.user_notification {
+  id bigint [pk]
+  user_id int [not null]
+  type varchar(50) [not null]
+  title varchar(200) [not null]
+  body varchar(1000) [not null]
+  entity_type varchar(40)
+  entity_id int
+  action_url varchar(300)
+  read_at datetime
+  created_at datetime [not null]
+}
+
+Table sgu_order.vnpay_transaction {
+  txn_ref varchar(32) [pk]
+  account_id int [not null]
+  amount_vnd bigint [not null]
+  booking_id int [not null]
+  created_at datetime(6) [not null]
+  expires_at datetime(6) [not null]
+  status varchar(16) [not null]
+  transaction_no varchar(255)
+}
+
+Ref: sgu_order.booking_pickup_snapshot.booking_id > sgu_order.booking.id
+Ref: sgu_order.booking_price_snapshot.booking_id > sgu_order.booking.id
+Ref: sgu_order.booking_reservation.booking_id > sgu_order.booking.id
+Ref: sgu_order.customer.booking_id > sgu_order.booking.id
+Ref: sgu_order.departure_attendance.customer_id > sgu_order.customer.id
+Ref: sgu_order.departure_attendance.departure_id > sgu_order.departure_manifest.departure_id
+Ref: sgu_order.departure_guide_assignment.departure_id > sgu_order.departure_manifest.departure_id
+
+// --- Cross-schema logical references (enforced at application/API layer, NO DB FK) ---
+// Ref: sgu_auth.reviews.tour_id > sgu_catalog.tour.id
+// Ref: sgu_order.booking.account_id > sgu_auth.users.id
+// Ref: sgu_order.booking.tour_departure_id > sgu_catalog.tour_departure.id
+// Ref: sgu_order.departure_manifest.departure_id > sgu_catalog.tour_departure.id
+// Ref: sgu_order.departure_guide_assignment.guide_account_id > sgu_auth.users.id
+// Ref: sgu_order.user_notification.user_id > sgu_auth.users.id

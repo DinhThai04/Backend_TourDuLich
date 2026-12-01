@@ -1,10 +1,10 @@
 -- ============================================================
--- Consolidated Schema: sgu_order (47 tables)
+-- Consolidated Schema: sgu_order (49 tables)
 -- Service: order-service (booking + payment + invoice + notification + reporting/audit)
 -- Sources: sgu_booking.sql + sgu_payment.sql + sgu_invoice.sql
 --          + sgu_notification.sql + sgu_reporting.sql
---          + 004_travel_operations.sql + V007, V008, V012, V013, V015, V017
---          + sgu_notification.sql mail_template seed + database_all.sql static seed rows
+--          + 004_travel_operations.sql + V007, V008, V012, V013, V015, V017, V019, V020
+--          + sgu_notification.sql mail_template seed + static & HDV demo seed rows + invoices
 -- Zero cross-schema foreign keys or cross-schema SQL.
 -- ============================================================
 
@@ -855,5 +855,245 @@ INSERT INTO `vnpay_transaction` (`txn_ref`,`account_id`,`amount_vnd`,`booking_id
 
 -- mail_outbox (1 row)
 INSERT INTO `mail_outbox` (`id`,`event_key`,`event_type`,`source_service`,`booking_id`,`account_id`,`recipient`,`payload`,`scheduled_at`,`status`,`attempt_count`,`next_attempt_at`,`claim_token`,`locked_until`,`sent_at`,`last_error`,`created_at`,`updated_at`) VALUES (1,CONVERT(0x626f6f6b696e673a363a706169643a766e7061793a3237373565616437336364343431373561356334353362366166336132636235 USING utf8mb4),CONVERT(0x5041594d454e545f535543434545444544 USING utf8mb4),CONVERT(0x7061796d656e745f73657276696365 USING utf8mb4),6,2,CONVERT(0x6f776e65722e64656d6f407367752d746f75722e6578616d706c65 USING utf8mb4),CONVERT(0x7b2276657273696f6e223a312c22637573746f6d65724e616d65223a227367752d64656d6f222c22746f75725469746c65223a2248c3a0204ee1bb9969202d20486f61204cc6b0202d2054616d2043e1bb9163202d2048616e67204dc3ba61202d2042c3a16920c490c3ad6e68202d205472c3a06e6720416e222c226465706172747572654964223a32322c226465706172747572654174223a22323032362d31302d31375430373a30303a3030222c2270617373656e676572436f756e74223a312c22616d6f756e74566e64223a323035303030302c227472616e73616374696f6e526566223a223237373565616437336364343431373561356334353362366166336132636235222c22706169644174223a22323032362d31302d31355430313a32343a3437227d USING utf8mb4),CONVERT(0x323032362d31302d31352030313a32343a3534 USING utf8mb4),CONVERT(0x53454e54 USING utf8mb4),1,CONVERT(0x323032362d31302d31352030313a32353a3035 USING utf8mb4),NULL,NULL,CONVERT(0x323032362d31302d31352030313a32353a3130 USING utf8mb4),NULL,CONVERT(0x323032362d31302d31352030313a32343a3534 USING utf8mb4),CONVERT(0x323032362d31302d31352030313a32353a3130 USING utf8mb4));
+
+-- ============================================================
+-- SEED DATA: HDV Demo Operational Records + Complete Invoices (F-P2-16 fix)
+-- Deterministic logical refs (zero cross-schema SQL):
+--   Users (sgu_auth): 1=admin, 3=user1, 4=user2, 14=hdv_an, 15=hdv_binh
+--   Departures (sgu_catalog): 9001=SCHED, 9002=BOARD, 9003=INPROG, 9004=AWAIT, 9005=COMP, 9006=DECL
+--   Bookings: #7,#9,#11 (user1), #8,#10 (user2) — all CONFIRMED/PAID with invoices & payments
+-- ============================================================
+SET @admin_id    = 1;
+SET @customer_u1 = 3;
+SET @customer_u2 = 4;
+SET @hdv_an_id   = 14;
+SET @hdv_binh_id = 15;
+SET @dep_sched   = 9001;
+SET @dep_board   = 9002;
+SET @dep_inprog  = 9003;
+SET @dep_await   = 9004;
+SET @dep_comp    = 9005;
+SET @dep_decl    = 9006;
+
+-- Manifests (6 rows)
+INSERT INTO `departure_manifest` (`departure_id`, `actual_departure_at`, `confirmed_by`, `completed_at`, `completed_by`, `closeout_note`, `outcome`)
+VALUES
+  (@dep_sched,  NULL, NULL, NULL, NULL, NULL, NULL),
+  (@dep_board,  NULL, NULL, NULL, NULL, NULL, NULL),
+  (@dep_inprog, DATE_SUB(NOW(6), INTERVAL 2 HOUR), @hdv_an_id, NULL, NULL, NULL, NULL),
+  (@dep_await,  DATE_SUB(NOW(6), INTERVAL 3 DAY),  @hdv_binh_id, NULL, NULL, NULL, NULL),
+  (@dep_comp,   DATE_SUB(NOW(6), INTERVAL 10 DAY), @hdv_an_id, DATE_SUB(NOW(), INTERVAL 8 DAY), @admin_id, 'Đoàn về an toàn, đối soát đầy đủ.', 'COMPLETED'),
+  (@dep_decl,   NULL, NULL, NULL, NULL, NULL, NULL)
+ON DUPLICATE KEY UPDATE
+  `actual_departure_at` = VALUES(`actual_departure_at`),
+  `completed_at` = VALUES(`completed_at`),
+  `outcome` = VALUES(`outcome`);
+
+-- Guide assignments (5 rows; SCHED intentionally unassigned)
+INSERT INTO `departure_guide_assignment` (`departure_id`, `guide_account_id`, `assigned_by`, `assigned_at`, `status`, `responded_at`, `decline_reason`)
+VALUES
+  (@dep_board,  @hdv_an_id,   @admin_id, DATE_SUB(NOW(), INTERVAL 2 DAY),  'ACKNOWLEDGED', DATE_SUB(NOW(), INTERVAL 36 HOUR), NULL),
+  (@dep_inprog, @hdv_an_id,   @admin_id, DATE_SUB(NOW(), INTERVAL 4 DAY),  'ACKNOWLEDGED', DATE_SUB(NOW(), INTERVAL 3 DAY),   NULL),
+  (@dep_await,  @hdv_binh_id, @admin_id, DATE_SUB(NOW(), INTERVAL 6 DAY),  'ACKNOWLEDGED', DATE_SUB(NOW(), INTERVAL 5 DAY),   NULL),
+  (@dep_comp,   @hdv_an_id,   @admin_id, DATE_SUB(NOW(), INTERVAL 14 DAY), 'ACKNOWLEDGED', DATE_SUB(NOW(), INTERVAL 13 DAY),  NULL),
+  (@dep_decl,   @hdv_binh_id, @admin_id, DATE_SUB(NOW(), INTERVAL 6 HOUR), 'DECLINED',     DATE_SUB(NOW(), INTERVAL 1 HOUR),  'Trùng lịch công việc gia đình đột xuất')
+ON DUPLICATE KEY UPDATE
+  `guide_account_id` = VALUES(`guide_account_id`),
+  `status` = VALUES(`status`),
+  `responded_at` = VALUES(`responded_at`),
+  `decline_reason` = VALUES(`decline_reason`);
+
+-- Booking #7 (user1, BOARDING departure 9002, 1 Adult + 1 Child = 14,880,000 VND)
+INSERT INTO `booking` (`id`, `account_id`, `created_at`, `status`, `tour_departure_id`, `client_key`)
+SELECT 7, @customer_u1, DATE_SUB(NOW(6), INTERVAL 5 DAY), 'CONFIRMED', @dep_board, 'hdv-demo-board-bk-1'
+WHERE NOT EXISTS (SELECT 1 FROM `booking` WHERE `client_key` = 'hdv-demo-board-bk-1');
+
+INSERT INTO `booking_reservation` (`booking_id`, `departure_id`, `departure_at`, `seats`, `status`, `expires_at`, `created_at`, `updated_at`)
+VALUES (7, @dep_board, DATE_ADD(NOW(6), INTERVAL 45 MINUTE), 2, 'PAID', DATE_ADD(NOW(6), INTERVAL 1 DAY), DATE_SUB(NOW(6), INTERVAL 5 DAY), NOW(6))
+ON DUPLICATE KEY UPDATE `status` = 'PAID', `updated_at` = NOW(6);
+
+INSERT INTO `booking_price_snapshot` (`booking_id`, `price_id`, `adult_price`, `child_price`, `toddler_price`, `infant_price`, `single_supplement_price`, `total_amount`, `currency`, `snapshot_at`)
+VALUES (7, 1, 8490000.00, 6390000.00, 0.00, 500000.00, 1500000.00, 14880000, 'VND', DATE_SUB(NOW(6), INTERVAL 5 DAY))
+ON DUPLICATE KEY UPDATE `total_amount` = VALUES(`total_amount`);
+
+INSERT INTO `booking_pickup_snapshot` (`booking_id`, `departure_id`, `address`, `landmark`, `arrival_time`, `directions_url`, `confirmed_at`, `meeting_point_id`)
+VALUES (7, @dep_board, '273 An Dương Vương, Quận 5, TP.HCM', 'Cổng chính ĐH Sài Gòn', '06:00:00', 'https://maps.google.com/?q=10.7599,106.6822', DATE_SUB(NOW(), INTERVAL 4 DAY), '11111111-1111-1111-1111-111111111102')
+ON DUPLICATE KEY UPDATE `address` = VALUES(`address`);
+
+INSERT INTO `customer` (`address`, `booking_type`, `birthdate`, `full_name`, `gender`, `status`, `booking_id`)
+SELECT 'Quận 5, TP.HCM', 'ADULT', '1992-05-14', 'Phạm Hoàng Nam', 1, 'BOOKED', 7
+WHERE NOT EXISTS (SELECT 1 FROM `customer` WHERE `booking_id` = 7 AND `full_name` = 'Phạm Hoàng Nam');
+INSERT INTO `customer` (`address`, `booking_type`, `birthdate`, `full_name`, `gender`, `status`, `booking_id`, `guardian_name`, `guardian_phone`)
+SELECT 'Quận 5, TP.HCM', 'CHILD', '2016-09-20', 'Phạm Bảo Anh', 0, 'BOOKED', 7, 'Phạm Hoàng Nam', '0901000001'
+WHERE NOT EXISTS (SELECT 1 FROM `customer` WHERE `booking_id` = 7 AND `full_name` = 'Phạm Bảo Anh');
+
+INSERT INTO `invoice` (`account_id`, `booking_id`, `day_of_pay`, `pay_method_id`, `status`, `total_booking_tour_expense`)
+VALUES (@customer_u1, 7, DATE_SUB(NOW(6), INTERVAL 5 DAY), 1, 'PAID', 14880000)
+ON DUPLICATE KEY UPDATE `status` = 'PAID', `total_booking_tour_expense` = VALUES(`total_booking_tour_expense`);
+
+INSERT INTO `payment` (`method`, `account_id`, `booking_id`, `day_of_pay`, `pay_method_id`, `status`, `total_booking_tour_expense`)
+SELECT NULL, @customer_u1, 7, DATE_SUB(NOW(6), INTERVAL 5 DAY), 1, 'PAID', 14880000
+WHERE NOT EXISTS (SELECT 1 FROM `payment` WHERE `booking_id` = 7);
+
+-- Booking #8 (user2, BOARDING departure 9002, 2 Adults = 16,980,000 VND)
+INSERT INTO `booking` (`id`, `account_id`, `created_at`, `status`, `tour_departure_id`, `client_key`)
+SELECT 8, @customer_u2, DATE_SUB(NOW(6), INTERVAL 4 DAY), 'CONFIRMED', @dep_board, 'hdv-demo-board-bk-2'
+WHERE NOT EXISTS (SELECT 1 FROM `booking` WHERE `client_key` = 'hdv-demo-board-bk-2');
+
+INSERT INTO `booking_reservation` (`booking_id`, `departure_id`, `departure_at`, `seats`, `status`, `expires_at`, `created_at`, `updated_at`)
+VALUES (8, @dep_board, DATE_ADD(NOW(6), INTERVAL 45 MINUTE), 2, 'PAID', DATE_ADD(NOW(6), INTERVAL 1 DAY), DATE_SUB(NOW(6), INTERVAL 4 DAY), NOW(6))
+ON DUPLICATE KEY UPDATE `status` = 'PAID', `updated_at` = NOW(6);
+
+INSERT INTO `booking_price_snapshot` (`booking_id`, `price_id`, `adult_price`, `child_price`, `toddler_price`, `infant_price`, `single_supplement_price`, `total_amount`, `currency`, `snapshot_at`)
+VALUES (8, 1, 8490000.00, 6390000.00, 0.00, 500000.00, 1500000.00, 16980000, 'VND', DATE_SUB(NOW(6), INTERVAL 4 DAY))
+ON DUPLICATE KEY UPDATE `total_amount` = VALUES(`total_amount`);
+
+INSERT INTO `booking_pickup_snapshot` (`booking_id`, `departure_id`, `address`, `landmark`, `arrival_time`, `directions_url`, `confirmed_at`, `meeting_point_id`)
+VALUES (8, @dep_board, 'Ngã tư Hàng Xanh, Bình Thạnh, TP.HCM', 'Trạm xăng Comeco Hàng Xanh', '06:25:00', 'https://maps.google.com/?q=10.8012,106.7114', DATE_SUB(NOW(), INTERVAL 3 DAY), '11111111-1111-1111-1111-111111111122')
+ON DUPLICATE KEY UPDATE `address` = VALUES(`address`);
+
+INSERT INTO `customer` (`address`, `booking_type`, `birthdate`, `full_name`, `gender`, `status`, `booking_id`)
+SELECT 'Bình Thạnh, TP.HCM', 'ADULT', '1995-03-11', 'Võ Thị Thu Hà', 0, 'BOOKED', 8
+WHERE NOT EXISTS (SELECT 1 FROM `customer` WHERE `booking_id` = 8 AND `full_name` = 'Võ Thị Thu Hà');
+INSERT INTO `customer` (`address`, `booking_type`, `birthdate`, `full_name`, `gender`, `status`, `booking_id`)
+SELECT 'Bình Thạnh, TP.HCM', 'ADULT', '1994-11-02', 'Đỗ Minh Khoa', 1, 'BOOKED', 8
+WHERE NOT EXISTS (SELECT 1 FROM `customer` WHERE `booking_id` = 8 AND `full_name` = 'Đỗ Minh Khoa');
+
+INSERT INTO `invoice` (`account_id`, `booking_id`, `day_of_pay`, `pay_method_id`, `status`, `total_booking_tour_expense`)
+VALUES (@customer_u2, 8, DATE_SUB(NOW(6), INTERVAL 4 DAY), 1, 'PAID', 16980000)
+ON DUPLICATE KEY UPDATE `status` = 'PAID', `total_booking_tour_expense` = VALUES(`total_booking_tour_expense`);
+
+INSERT INTO `payment` (`method`, `account_id`, `booking_id`, `day_of_pay`, `pay_method_id`, `status`, `total_booking_tour_expense`)
+SELECT NULL, @customer_u2, 8, DATE_SUB(NOW(6), INTERVAL 4 DAY), 1, 'PAID', 16980000
+WHERE NOT EXISTS (SELECT 1 FROM `payment` WHERE `booking_id` = 8);
+
+SET @c_board_1 = (SELECT `id` FROM `customer` WHERE `booking_id` = 7 AND `full_name` = 'Phạm Hoàng Nam' LIMIT 1);
+INSERT INTO `departure_attendance` (`departure_id`, `customer_id`, `status`, `updated_at`, `updated_by`, `note`)
+VALUES (@dep_board, @c_board_1, 'BOARDED', NOW(), @hdv_an_id, 'Đã check-in tại điểm đón chính')
+ON DUPLICATE KEY UPDATE `status` = 'BOARDED', `updated_at` = NOW();
+
+-- Booking #9 (user1, IN_PROGRESS departure 9003, 2 Adults = 6,580,000 VND)
+INSERT INTO `booking` (`id`, `account_id`, `created_at`, `status`, `tour_departure_id`, `client_key`)
+SELECT 9, @customer_u1, DATE_SUB(NOW(6), INTERVAL 7 DAY), 'CONFIRMED', @dep_inprog, 'hdv-demo-inprog-bk-1'
+WHERE NOT EXISTS (SELECT 1 FROM `booking` WHERE `client_key` = 'hdv-demo-inprog-bk-1');
+
+INSERT INTO `booking_reservation` (`booking_id`, `departure_id`, `departure_at`, `seats`, `status`, `expires_at`, `created_at`, `updated_at`)
+VALUES (9, @dep_inprog, DATE_SUB(NOW(6), INTERVAL 2 HOUR), 2, 'PAID', DATE_SUB(NOW(6), INTERVAL 1 DAY), DATE_SUB(NOW(6), INTERVAL 7 DAY), NOW(6))
+ON DUPLICATE KEY UPDATE `status` = 'PAID', `updated_at` = NOW(6);
+
+INSERT INTO `booking_price_snapshot` (`booking_id`, `price_id`, `adult_price`, `child_price`, `toddler_price`, `infant_price`, `single_supplement_price`, `total_amount`, `currency`, `snapshot_at`)
+VALUES (9, 2, 3290000.00, 2300000.00, 0.00, 300000.00, 800000.00, 6580000, 'VND', DATE_SUB(NOW(6), INTERVAL 7 DAY))
+ON DUPLICATE KEY UPDATE `total_amount` = VALUES(`total_amount`);
+
+INSERT INTO `customer` (`address`, `booking_type`, `birthdate`, `full_name`, `gender`, `status`, `booking_id`)
+SELECT 'Quận 1, TP.HCM', 'ADULT', '1990-07-08', 'Lý Gia Huy', 1, 'TRAVELING', 9
+WHERE NOT EXISTS (SELECT 1 FROM `customer` WHERE `booking_id` = 9 AND `full_name` = 'Lý Gia Huy');
+INSERT INTO `customer` (`address`, `booking_type`, `birthdate`, `full_name`, `gender`, `status`, `booking_id`)
+SELECT 'Quận 1, TP.HCM', 'ADULT', '1991-08-19', 'Bùi Ngọc Lan', 0, 'TRAVELING', 9
+WHERE NOT EXISTS (SELECT 1 FROM `customer` WHERE `booking_id` = 9 AND `full_name` = 'Bùi Ngọc Lan');
+
+INSERT INTO `invoice` (`account_id`, `booking_id`, `day_of_pay`, `pay_method_id`, `status`, `total_booking_tour_expense`)
+VALUES (@customer_u1, 9, DATE_SUB(NOW(6), INTERVAL 7 DAY), 1, 'PAID', 6580000)
+ON DUPLICATE KEY UPDATE `status` = 'PAID', `total_booking_tour_expense` = VALUES(`total_booking_tour_expense`);
+
+INSERT INTO `payment` (`method`, `account_id`, `booking_id`, `day_of_pay`, `pay_method_id`, `status`, `total_booking_tour_expense`)
+SELECT NULL, @customer_u1, 9, DATE_SUB(NOW(6), INTERVAL 7 DAY), 1, 'PAID', 6580000
+WHERE NOT EXISTS (SELECT 1 FROM `payment` WHERE `booking_id` = 9);
+
+INSERT INTO `departure_attendance` (`departure_id`, `customer_id`, `status`, `updated_at`, `updated_by`, `note`)
+SELECT @dep_inprog, c.`id`, 'BOARDED', DATE_SUB(NOW(), INTERVAL 2 HOUR), @hdv_an_id, 'Lên xe đúng giờ'
+FROM `customer` c WHERE c.`booking_id` = 9
+ON DUPLICATE KEY UPDATE `status` = 'BOARDED';
+
+-- Booking #10 (user2, AWAITING_CLOSEOUT departure 9004, 2 Adults = 6,580,000 VND)
+INSERT INTO `booking` (`id`, `account_id`, `created_at`, `status`, `tour_departure_id`, `client_key`)
+SELECT 10, @customer_u2, DATE_SUB(NOW(6), INTERVAL 9 DAY), 'CONFIRMED', @dep_await, 'hdv-demo-await-bk-1'
+WHERE NOT EXISTS (SELECT 1 FROM `booking` WHERE `client_key` = 'hdv-demo-await-bk-1');
+
+INSERT INTO `booking_reservation` (`booking_id`, `departure_id`, `departure_at`, `seats`, `status`, `expires_at`, `created_at`, `updated_at`)
+VALUES (10, @dep_await, DATE_SUB(NOW(6), INTERVAL 3 DAY), 2, 'PAID', DATE_SUB(NOW(6), INTERVAL 4 DAY), DATE_SUB(NOW(6), INTERVAL 9 DAY), NOW(6))
+ON DUPLICATE KEY UPDATE `status` = 'PAID', `updated_at` = NOW(6);
+
+INSERT INTO `booking_price_snapshot` (`booking_id`, `price_id`, `adult_price`, `child_price`, `toddler_price`, `infant_price`, `single_supplement_price`, `total_amount`, `currency`, `snapshot_at`)
+VALUES (10, 2, 3290000.00, 2300000.00, 0.00, 300000.00, 800000.00, 6580000, 'VND', DATE_SUB(NOW(6), INTERVAL 9 DAY))
+ON DUPLICATE KEY UPDATE `total_amount` = VALUES(`total_amount`);
+
+INSERT INTO `customer` (`address`, `booking_type`, `birthdate`, `full_name`, `gender`, `status`, `booking_id`)
+SELECT 'Quận 3, TP.HCM', 'ADULT', '1988-02-12', 'Huỳnh Tấn Phát', 1, 'COMPLETE', 10
+WHERE NOT EXISTS (SELECT 1 FROM `customer` WHERE `booking_id` = 10 AND `full_name` = 'Huỳnh Tấn Phát');
+INSERT INTO `customer` (`address`, `booking_type`, `birthdate`, `full_name`, `gender`, `status`, `booking_id`)
+SELECT 'Quận 3, TP.HCM', 'ADULT', '1989-04-25', 'Ngô Thanh Thảo', 0, 'COMPLETE', 10
+WHERE NOT EXISTS (SELECT 1 FROM `customer` WHERE `booking_id` = 10 AND `full_name` = 'Ngô Thanh Thảo');
+
+INSERT INTO `invoice` (`account_id`, `booking_id`, `day_of_pay`, `pay_method_id`, `status`, `total_booking_tour_expense`)
+VALUES (@customer_u2, 10, DATE_SUB(NOW(6), INTERVAL 9 DAY), 1, 'PAID', 6580000)
+ON DUPLICATE KEY UPDATE `status` = 'PAID', `total_booking_tour_expense` = VALUES(`total_booking_tour_expense`);
+
+INSERT INTO `payment` (`method`, `account_id`, `booking_id`, `day_of_pay`, `pay_method_id`, `status`, `total_booking_tour_expense`)
+SELECT NULL, @customer_u2, 10, DATE_SUB(NOW(6), INTERVAL 9 DAY), 1, 'PAID', 6580000
+WHERE NOT EXISTS (SELECT 1 FROM `payment` WHERE `booking_id` = 10);
+
+INSERT INTO `departure_attendance` (`departure_id`, `customer_id`, `status`, `updated_at`, `updated_by`, `note`)
+SELECT @dep_await, c.`id`, 'RETURNED', DATE_SUB(NOW(), INTERVAL 8 HOUR), @hdv_binh_id, 'Đã trả khách đủ'
+FROM `customer` c WHERE c.`booking_id` = 10
+ON DUPLICATE KEY UPDATE `status` = 'RETURNED';
+
+INSERT INTO `departure_trip_report` (`departure_id`, `guide_id`, `status`, `summary`, `incident_note`, `handover_note`, `submitted_at`, `reviewed_by`, `reviewed_at`, `admin_comment`)
+VALUES (@dep_await, @hdv_binh_id, 'SUBMITTED', 'Đoàn hoàn thành 100% lịch trình, khách hài lòng về khách sạn và bữa ăn.', 'Mưa nhẹ buổi chiều ngày 2, đã linh hoạt điều chỉnh giờ tham quan.', 'Đã bàn giao toàn bộ hóa đơn chi phí đoàn cho điều hành.', DATE_SUB(NOW(), INTERVAL 2 HOUR), NULL, NULL, NULL)
+ON DUPLICATE KEY UPDATE `status` = 'SUBMITTED', `submitted_at` = VALUES(`submitted_at`);
+
+-- Booking #11 (user1, COMPLETED departure 9005, 3 Adults = 25,470,000 VND)
+INSERT INTO `booking` (`id`, `account_id`, `created_at`, `status`, `tour_departure_id`, `client_key`)
+SELECT 11, @customer_u1, DATE_SUB(NOW(6), INTERVAL 20 DAY), 'CONFIRMED', @dep_comp, 'hdv-demo-comp-bk-1'
+WHERE NOT EXISTS (SELECT 1 FROM `booking` WHERE `client_key` = 'hdv-demo-comp-bk-1');
+
+INSERT INTO `booking_reservation` (`booking_id`, `departure_id`, `departure_at`, `seats`, `status`, `expires_at`, `created_at`, `updated_at`)
+VALUES (11, @dep_comp, DATE_SUB(NOW(6), INTERVAL 10 DAY), 3, 'PAID', DATE_SUB(NOW(6), INTERVAL 15 DAY), DATE_SUB(NOW(6), INTERVAL 20 DAY), NOW(6))
+ON DUPLICATE KEY UPDATE `status` = 'PAID', `updated_at` = NOW(6);
+
+INSERT INTO `booking_price_snapshot` (`booking_id`, `price_id`, `adult_price`, `child_price`, `toddler_price`, `infant_price`, `single_supplement_price`, `total_amount`, `currency`, `snapshot_at`)
+VALUES (11, 1, 8490000.00, 6390000.00, 0.00, 500000.00, 1500000.00, 25470000, 'VND', DATE_SUB(NOW(6), INTERVAL 20 DAY))
+ON DUPLICATE KEY UPDATE `total_amount` = VALUES(`total_amount`);
+
+INSERT INTO `customer` (`address`, `booking_type`, `birthdate`, `full_name`, `gender`, `status`, `booking_id`)
+SELECT 'Quận 7, TP.HCM', 'ADULT', '1986-01-15', 'Đặng Văn Cường', 1, 'COMPLETE', 11
+WHERE NOT EXISTS (SELECT 1 FROM `customer` WHERE `booking_id` = 11 AND `full_name` = 'Đặng Văn Cường');
+INSERT INTO `customer` (`address`, `booking_type`, `birthdate`, `full_name`, `gender`, `status`, `booking_id`)
+SELECT 'Quận 7, TP.HCM', 'ADULT', '1987-06-30', 'Trương Mỹ Linh', 0, 'COMPLETE', 11
+WHERE NOT EXISTS (SELECT 1 FROM `customer` WHERE `booking_id` = 11 AND `full_name` = 'Trương Mỹ Linh');
+INSERT INTO `customer` (`address`, `booking_type`, `birthdate`, `full_name`, `gender`, `status`, `booking_id`)
+SELECT 'Quận 7, TP.HCM', 'ADULT', '1993-10-10', 'Hoàng Đức Thịnh', 1, 'BOOKED', 11
+WHERE NOT EXISTS (SELECT 1 FROM `customer` WHERE `booking_id` = 11 AND `full_name` = 'Hoàng Đức Thịnh');
+
+INSERT INTO `invoice` (`account_id`, `booking_id`, `day_of_pay`, `pay_method_id`, `status`, `total_booking_tour_expense`)
+VALUES (@customer_u1, 11, DATE_SUB(NOW(6), INTERVAL 20 DAY), 1, 'PAID', 25470000)
+ON DUPLICATE KEY UPDATE `status` = 'PAID', `total_booking_tour_expense` = VALUES(`total_booking_tour_expense`);
+
+INSERT INTO `payment` (`method`, `account_id`, `booking_id`, `day_of_pay`, `pay_method_id`, `status`, `total_booking_tour_expense`)
+SELECT NULL, @customer_u1, 11, DATE_SUB(NOW(6), INTERVAL 20 DAY), 1, 'PAID', 25470000
+WHERE NOT EXISTS (SELECT 1 FROM `payment` WHERE `booking_id` = 11);
+
+SET @c_comp_1 = (SELECT `id` FROM `customer` WHERE `booking_id` = 11 AND `full_name` = 'Đặng Văn Cường' LIMIT 1);
+SET @c_comp_2 = (SELECT `id` FROM `customer` WHERE `booking_id` = 11 AND `full_name` = 'Trương Mỹ Linh' LIMIT 1);
+SET @c_comp_3 = (SELECT `id` FROM `customer` WHERE `booking_id` = 11 AND `full_name` = 'Hoàng Đức Thịnh' LIMIT 1);
+
+INSERT INTO `departure_attendance` (`departure_id`, `customer_id`, `status`, `updated_at`, `updated_by`, `note`)
+VALUES
+  (@dep_comp, @c_comp_1, 'RETURNED',  DATE_SUB(NOW(), INTERVAL 8 DAY),  @hdv_an_id, 'Hoàn thành chuyến đi'),
+  (@dep_comp, @c_comp_2, 'SEPARATED', DATE_SUB(NOW(), INTERVAL 8 DAY),  @hdv_an_id, 'Khách xin tách đoàn sớm tại điểm cuối, đã ký xác nhận'),
+  (@dep_comp, @c_comp_3, 'NO_SHOW',   DATE_SUB(NOW(), INTERVAL 10 DAY), @hdv_an_id, 'Khách không có mặt tại điểm đón')
+ON DUPLICATE KEY UPDATE `status` = VALUES(`status`), `note` = VALUES(`note`);
+
+INSERT INTO `departure_trip_report` (`departure_id`, `guide_id`, `status`, `summary`, `incident_note`, `handover_note`, `submitted_at`, `reviewed_by`, `reviewed_at`, `admin_comment`)
+VALUES (@dep_comp, @hdv_an_id, 'APPROVED', 'Chuyến đi kết thúc đúng kế hoạch. 1 khách vắng mặt lúc khởi hành, 1 khách tách đoàn có xác nhận.', NULL, 'Đã hoàn tất bàn giao chứng từ.', DATE_SUB(NOW(), INTERVAL 8 DAY), @admin_id, DATE_SUB(NOW(), INTERVAL 8 DAY), 'Đã duyệt báo cáo và chốt chuyến.')
+ON DUPLICATE KEY UPDATE `status` = 'APPROVED';
+
+-- Operation event for DECLINED departure
+INSERT INTO `departure_operation_event` (`departure_id`, `actor_id`, `action`, `note`, `created_at`)
+SELECT @dep_decl, @hdv_binh_id, 'GUIDE_DECLINED', 'Trùng lịch công việc gia đình đột xuất', DATE_SUB(NOW(), INTERVAL 1 HOUR)
+WHERE NOT EXISTS (
+  SELECT 1 FROM `departure_operation_event`
+  WHERE `departure_id` = @dep_decl AND `action` = 'GUIDE_DECLINED'
+);
 
 SET FOREIGN_KEY_CHECKS = @sgu_previous_fk;
