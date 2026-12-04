@@ -121,17 +121,17 @@
     {
       "id": 6,
       "type": "timeseries",
-      "title": "HTTP P95 Latency by Service (s)",
+      "title": "HTTP Avg Latency by Service (ms)",
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
       "targets": [
         {
-          "expr": "histogram_quantile(0.95, sum by (application, le) (rate(http_server_requests_seconds_bucket[5m])))",
+          "expr": "1000 * sum by (application) (rate(http_server_requests_seconds_sum[5m])) / sum by (application) (rate(http_server_requests_seconds_count[5m]))",
           "legendFormat": "{{application}}"
         }
       ],
       "fieldConfig": {
-        "defaults": { "unit": "s" }
+        "defaults": { "unit": "ms" }
       }
     },
     {
@@ -181,7 +181,7 @@
       },
       "targets": [
         {
-          "expr": "{job=\"docker\", service=~\"api_gateway|auth-service|catalog-service|order-service|ai-service\"}",
+          "expr": "{job=\"docker\", service=~\"api-gateway|api_gateway|auth-service|catalog-service|order-service|ai-service\"}",
           "refId": "A"
         }
       ]
