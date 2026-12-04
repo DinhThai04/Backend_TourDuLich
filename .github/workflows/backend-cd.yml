@@ -1,0 +1,478 @@
+name: Backend CD & Live E2E
+
+# ==============================================================================
+# Continuous Delivery & Live E2E Pipeline cho SGU Tour Backend (5 Microservices)
+#
+# Chuỗi thực thi tuần tự:
+#   1. ci-verify       — Chạy full Maven unit/integration test (5 module) + kiểm tra docker-compose.
+#   2. e2e-smoke       — Dựng full stack live (MySQL 8.4 + Redis + RabbitMQ + 5 services)
+#                        trên GitHub Runner và chạy kiểm thử E2E thật xuyên suốt Gateway.
+#   3. publish-images  — Build & Push 5 Docker image chuẩn OCI lên GitHub Container Registry
+#                        (ghcr.io) với immutable tag (:sha-xxxxxxx), :latest và SemVer (:v*).
+#   4. deploy-staging  — Hook triển khai tự động qua SSH lên VPS (tự động kích hoạt khi
+#                        bật repository variable DEPLOY_ENABLED=true; bỏ qua an toàn nếu chưa có VPS).
+# ==============================================================================
+
+on:
+  push:
+    branches: ['main']
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      run_e2e:
+        description: 'Chạy live E2E smoke test trước khi đóng gói image'
+        type: boolean
+        default: true
+      push_images:
+        description: 'Đẩy 5 Docker images lên GHCR (ghcr.io)'
+        type: boolean
+        default: true
+
+concurrency:
+  group: backend-cd-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  # Giá trị mặc định an toàn cho bước kiểm thử trong CI (KHÔNG phải secret production).
+  JWT_SIGNER_KEY: ci-cd-test-signer-key-0123456789abcdefghijklmnopqrstuvwxyz-ABCDEFGHIJKLMNOPQRSTUVWXYZ
+  DB_PASSWORD: ""
+  VNPAY_HASH_SECRET: ci-cd-test-vnpay-secret
+  VNPAY_TMN_CODE: SGUCICD1
+  GOOGLE_CLIENT_ID: ci-cd-test-google-client-id.apps.googleusercontent.com
+  CLOUDINARY_API_KEY: ci-cd-test-cloudinary-key
+  CLOUDINARY_API_SECRET: ci-cd-test-cloudinary-secret
+  MAIL_INTERNAL_API_KEY: ci-cd-test-mail-internal-key
+
+jobs:
+  # ----------------------------------------------------------------------------
+  # STAGE 1: Pre-release Quality Gate (Maven 5 Modules + Docker Compose Lint)
+  # ----------------------------------------------------------------------------
+  ci-verify:
+    name: 1. Quality Gate (Test 5 Modules & Compose)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Run Maven unit & integration tests
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            echo "::group::mvn -B test (attempt $attempt)"
+            mvn -B --no-transfer-progress test > /tmp/mvn-cd-test.log 2>&1
+            rc=$?
+            cat /tmp/mvn-cd-test.log
+            echo "::endgroup::"
+            [ "$rc" -eq 0 ] && exit 0
+            if grep -qE '429|502|503|504|Could not transfer|Connection (reset|timed out|refused)|Read timed out' /tmp/mvn-cd-test.log; then
+              echo "Temporary Maven Central error; retrying in 30s..."
+              sleep 30
+            else
+              exit "$rc"
+            fi
+          done
+          exit 1
+
+      - name: Validate docker-compose.yml & docker-compose.ghcr.yml
+        run: |
+          docker compose --env-file .env.example -f docker-compose.yml config -q
+          docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.ghcr.yml config -q
+
+  # ----------------------------------------------------------------------------
+  # STAGE 2: Full-Stack Live E2E Smoke Test (MySQL + Redis + RabbitMQ + 5 Services)
+  # ----------------------------------------------------------------------------
+  e2e-smoke:
+    name: 2. Live E2E Smoke Test (Full 5-Service Stack)
+    runs-on: ubuntu-latest
+    needs: [ci-verify]
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_e2e }}
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node 20 for E2E runner
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Verify E2E test harness self-test
+        run: node e2e_tests/tests/self_test.harness.test.mjs
+
+      - name: Generate isolated ephemeral .env.e2e (no production secrets)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > .env.e2e <<EOF
+          MYSQL_ROOT_PASSWORD=$(openssl rand -hex 16)
+          MYSQL_AUTH_PASSWORD=$(openssl rand -hex 16)
+          MYSQL_CATALOG_PASSWORD=$(openssl rand -hex 16)
+          MYSQL_ORDER_PASSWORD=$(openssl rand -hex 16)
+          REDIS_PASSWORD=$(openssl rand -hex 16)
+          RABBITMQ_USER=sgu_mq
+          RABBITMQ_PASSWORD=$(openssl rand -hex 16)
+          JWT_SIGNER_KEY=$(openssl rand -hex 48)
+          AUTH_INTERNAL_KEY=$(openssl rand -hex 24)
+          CATALOG_INTERNAL_KEY=$(openssl rand -hex 24)
+          BOOKING_INTERNAL_KEY=$(openssl rand -hex 24)
+          PAYMENT_INTERNAL_KEY=$(openssl rand -hex 24)
+          INVOICE_INTERNAL_KEY=$(openssl rand -hex 24)
+          NOTIFICATION_INTERNAL_KEY=$(openssl rand -hex 24)
+          REPORTING_INTERNAL_KEY=$(openssl rand -hex 24)
+          TOUR_INTERNAL_KEY=$(openssl rand -hex 24)
+          PRICING_INTERNAL_KEY=$(openssl rand -hex 24)
+          FILE_INTERNAL_KEY=$(openssl rand -hex 24)
+          MAIL_INTERNAL_API_KEY=$(openssl rand -hex 24)
+          TICKET_QR_SECRET=$(openssl rand -hex 32)
+          VNPAY_TMN_CODE=SGUE2E01
+          VNPAY_HASH_SECRET=$(openssl rand -hex 24)
+          PUBLIC_BASE_URL=http://127.0.0.1:8888
+          CORS_ALLOWED_ORIGINS=http://127.0.0.1:8888,http://localhost:5173
+          SOCKET_ALLOWED_ORIGINS=http://127.0.0.1:8888,http://localhost:5173
+          TRACING_SAMPLING_PROBABILITY=0.1
+          AI_ENABLED=false
+          MAIL_ENABLED=false
+          GOOGLE_CLIENT_ID=
+          GROQ_API_KEY=
+          CLOUDINARY_CLOUD_NAME=
+          CLOUDINARY_API_KEY=
+          CLOUDINARY_API_SECRET=
+          MAIL_SMTP_USERNAME=
+          MAIL_SMTP_PASSWORD=
+          MOMO_PARTNER_CODE=
+          MOMO_ACCESS_KEY=
+          MOMO_SECRET_KEY=
+          EOF
+
+      - name: Boot core 5-service stack (MySQL + Redis + RabbitMQ + 5 Spring Services)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Scale catalog-service=1 on 7GB runner to avoid memory pressure while verifying all 5 services
+          docker compose --env-file .env.e2e -f docker-compose.yml up -d --build \
+            --scale catalog-service=1 \
+            mysql redis rabbitmq auth-service catalog-service order-service ai-service api_gateway
+
+          echo "Waiting for API Gateway & downstream services to become ready..."
+          for i in $(seq 1 90); do
+            if curl -fsS http://127.0.0.1:8888/api/v1/ai/policies >/dev/null 2>&1 \
+               && curl -fsS http://127.0.0.1:8888/api/v1/tour/tours/15 >/dev/null 2>&1; then
+              echo "Core 5-service stack is READY after $((i*3))s"
+              docker compose --env-file .env.e2e -f docker-compose.yml ps
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "ERROR: Stack did not become ready in time"
+          docker compose --env-file .env.e2e -f docker-compose.yml ps
+          exit 1
+
+      - name: Run Live Cross-Service E2E Verification Suite
+        shell: bash
+        run: |
+          node - <<'EOF'
+          const assert = require('assert');
+          const crypto = require('crypto');
+          const BASE = 'http://127.0.0.1:8888';
+
+          async function check(name, fn) {
+            const t0 = Date.now();
+            await fn();
+            console.log(`PASS [${Date.now() - t0}ms]: ${name}`);
+          }
+
+          (async () => {
+            let userToken = '';
+            let userCookie = '';
+            let adminToken = '';
+            let hdvToken = '';
+
+            // 1. Auth: Login + HttpOnly Cookie + Refresh Rotation
+            await check('Auth Login (user1) + HttpOnly sgu_refresh_token cookie', async () => {
+              const r = await fetch(`${BASE}/api/v1/auth/users/login`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ email: 'user1@gmail.com', password: 'user12345' }),
+              });
+              assert.strictEqual(r.status, 200);
+              const setCookie = r.headers.get('set-cookie') || '';
+              assert.ok(setCookie.includes('sgu_refresh_token='), 'Missing sgu_refresh_token cookie');
+              assert.ok(/httponly/i.test(setCookie), 'Cookie must be HttpOnly');
+              userCookie = setCookie.split(';')[0];
+              const body = await r.json();
+              assert.strictEqual(body.code, 1000);
+              userToken = body.result.token;
+              assert.ok(userToken && userToken.split('.').length === 3);
+            });
+
+            await check('Auth Refresh via HttpOnly Cookie', async () => {
+              const r = await fetch(`${BASE}/api/v1/auth/users/refresh`, {
+                method: 'POST',
+                headers: { Cookie: userCookie },
+              });
+              assert.strictEqual(r.status, 200);
+              const body = await r.json();
+              assert.strictEqual(body.code, 1000);
+              userToken = body.result.token;
+            });
+
+            // 2. Catalog: Tour Detail + Future Open Departures
+            let openDepartureId = null;
+            await check('Catalog Tour Detail & Open Departures', async () => {
+              const r1 = await fetch(`${BASE}/api/v1/tour/tours/15`);
+              assert.strictEqual(r1.status, 200);
+              const r2 = await fetch(`${BASE}/api/v1/tour/tour-departures/tour/1`);
+              assert.strictEqual(r2.status, 200);
+              const deps = (await r2.json()).result;
+              assert.ok(Array.isArray(deps) && deps.length > 0, 'Expected seeded departures');
+              const openDep = deps.find(d => d.operationalStatus === 'OPEN' && d.availableSeats >= 2);
+              assert.ok(openDep, 'Expected at least 1 OPEN departure with seats');
+              openDepartureId = openDep.id;
+            });
+
+            // 3. AI Policy Grounding endpoint
+            await check('AI Policy Catalog endpoint returns grounded policies', async () => {
+              const r = await fetch(`${BASE}/api/v1/ai/policies`);
+              assert.strictEqual(r.status, 200);
+              const j = await r.json();
+              assert.strictEqual(j.code, 1000);
+            });
+
+            // 4. Order -> Catalog Atomic Seat Hold (Booking Creation + Idempotent clientKey)
+            await check('Order -> Catalog Seat Hold + Idempotent clientKey replay', async () => {
+              const clientKey = crypto.randomUUID();
+              const payload = {
+                userId: '3',
+                tourDepartureId: String(openDepartureId),
+                clientKey,
+                listOfCustomers: [{
+                  fullName: 'Nguyen Van E2E',
+                  gender: 'Male',
+                  birthdate: '1996-06-15',
+                  address: '68 Tan Ky Tan Quy Street, Phường Bình Hưng Hòa, Thành phố Hồ Chí Minh',
+                  bookingType: 'ADULT',
+                }],
+              };
+              const r1 = await fetch(`${BASE}/api/v1/booking/book/create`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${userToken}` },
+                body: JSON.stringify(payload),
+              });
+              assert.strictEqual(r1.status, 200);
+              const b1 = await r1.json();
+              assert.strictEqual(b1.code, 1000);
+              const bookingId = b1.result?.id || b1.result?.bookingId;
+              assert.ok(bookingId, 'Expected created bookingId');
+
+              // Retry with exact same clientKey must NOT create duplicate booking
+              const r2 = await fetch(`${BASE}/api/v1/booking/book/create`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${userToken}` },
+                body: JSON.stringify(payload),
+              });
+              assert.strictEqual(r2.status, 200);
+              const b2 = await r2.json();
+              assert.strictEqual(b2.result?.id || b2.result?.bookingId, bookingId);
+            });
+
+            // 5. Security RBAC & HDV Portal Check
+            await check('RBAC blocks customer from /api/v1/admin/audit-logs', async () => {
+              const r = await fetch(`${BASE}/api/v1/admin/audit-logs`, {
+                headers: { Authorization: `Bearer ${userToken}` },
+              });
+              assert.ok(r.status === 401 || r.status === 403, `Expected 401/403, got ${r.status}`);
+            });
+
+            await check('Admin & HDV Login + HDV Assigned Summary + Guide Directory', async () => {
+              const ra = await fetch(`${BASE}/api/v1/auth/users/login`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ email: 'admin@example.com', password: 'admin123' }),
+              });
+              adminToken = (await ra.json()).result.token;
+              assert.ok(adminToken);
+
+              const rg = await fetch(`${BASE}/api/v1/auth/users/guides`, {
+                headers: { Authorization: `Bearer ${adminToken}` },
+              });
+              assert.strictEqual(rg.status, 200);
+
+              const rh = await fetch(`${BASE}/api/v1/auth/users/login`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ email: 'hdv.an@sgu-tour.example', password: 'user12345' }),
+              });
+              hdvToken = (await rh.json()).result.token;
+              assert.ok(hdvToken);
+
+              const rs = await fetch(`${BASE}/api/v1/operations/departures/assigned/summary`, {
+                headers: { Authorization: `Bearer ${hdvToken}` },
+              });
+              assert.strictEqual(rs.status, 200);
+            });
+
+            console.log('ALL LIVE E2E SMOKE CHECKS PASSED!');
+          })().catch(err => {
+            console.error('E2E FAILED:', err);
+            process.exit(1);
+          });
+          EOF
+
+      - name: Collect container logs on failure
+        if: failure()
+        shell: bash
+        run: |
+          mkdir -p /tmp/e2e-logs
+          for svc in api_gateway auth-service catalog-service order-service ai-service mysql redis rabbitmq; do
+            docker compose --env-file .env.e2e -f docker-compose.yml logs --tail=120 "$svc" > "/tmp/e2e-logs/${svc}.log" 2>&1 || true
+          done
+
+      - name: Upload failure logs artifact
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-e2e-failure-logs
+          path: /tmp/e2e-logs/
+          retention-days: 5
+
+      - name: Tear down E2E stack
+        if: always()
+        run: |
+          docker compose --env-file .env.e2e -f docker-compose.yml down -v >/dev/null 2>&1 || true
+          rm -f .env.e2e
+
+  # ----------------------------------------------------------------------------
+  # STAGE 3: Continuous Delivery — Build & Push 5 OCI Images to GHCR (ghcr.io)
+  # ----------------------------------------------------------------------------
+  publish-images:
+    name: 3. Publish ${{ matrix.service }} → GHCR
+    runs-on: ubuntu-latest
+    needs: [ci-verify, e2e-smoke]
+    if: ${{ always() && needs.ci-verify.result == 'success' && (needs.e2e-smoke.result == 'success' || needs.e2e-smoke.result == 'skipped') && (github.event_name != 'workflow_dispatch' || inputs.push_images) }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: api-gateway
+            context: ./api_gateway
+            dockerfile: ./api_gateway/Dockerfile
+          - service: auth-service
+            context: ./auth_service
+            dockerfile: ./auth_service/Dockerfile
+          - service: catalog-service
+            context: ./catalog_service
+            dockerfile: ./catalog_service/Dockerfile
+          - service: order-service
+            context: .
+            dockerfile: ./order_service/Dockerfile
+          - service: ai-service
+            context: ./ai_service
+            dockerfile: ./ai_service/Dockerfile
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Lowercase repository owner for GHCR image path
+        id: repo
+        run: echo "owner=$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract OCI metadata (tags & labels)
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ steps.repo.outputs.owner }}/sgu-tour-${{ matrix.service }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,prefix=sha-,format=short
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+          labels: |
+            org.opencontainers.image.title=SGU Tour - ${{ matrix.service }}
+            org.opencontainers.image.vendor=SGU Tour Team
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+
+      - name: Build and push Docker image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=sgu-tour-${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=sgu-tour-${{ matrix.service }}
+
+      - name: Write image digest to CD summary
+        run: |
+          {
+            echo "### Published \`sgu-tour-${{ matrix.service }}\`"
+            echo "- **Tags:** \`$(echo '${{ steps.meta.outputs.tags }}' | tr '\n' ', ')\`"
+            echo "- **Digest:** \`${{ steps.build.outputs.digest }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ----------------------------------------------------------------------------
+  # STAGE 4: Optional Continuous Deployment Hook (SSH Rolling Update to VPS)
+  # Chỉ chạy khi repo bật variable DEPLOY_ENABLED=true và cấu hình SSH secrets.
+  # ----------------------------------------------------------------------------
+  deploy-staging:
+    name: 4. Deploy to Staging VPS (Optional)
+    runs-on: ubuntu-latest
+    needs: [publish-images]
+    if: ${{ vars.DEPLOY_ENABLED == 'true' }}
+    environment: staging
+    timeout-minutes: 15
+    steps:
+      - name: Deploy published GHCR images via SSH
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          port: ${{ secrets.DEPLOY_PORT || 22 }}
+          script: |
+            set -euo pipefail
+            cd "${{ secrets.DEPLOY_PATH }}"
+            echo "${{ secrets.GHCR_READ_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+            SHORT_SHA="$(echo '${{ github.sha }}' | cut -c1-7)"
+            export IMAGE_TAG="sha-${SHORT_SHA}"
+            export GHCR_OWNER="$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
+            docker compose -f docker-compose.yml -f docker-compose.ghcr.yml pull \
+              api_gateway auth-service catalog-service order-service ai-service
+            docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d --remove-orphans \
+              api_gateway auth-service catalog-service order-service ai-service
+            # Post-deploy smoke verification
+            for i in $(seq 1 30); do
+              if curl -fsS http://127.0.0.1:8888/api/v1/ai/policies >/dev/null 2>&1; then
+                echo "Staging deploy verified healthy!"
+                exit 0
+              fi
+              sleep 3
+            done
+            echo "ERROR: Post-deploy healthcheck failed"
+            exit 1

@@ -124,7 +124,22 @@ Kiểm chứng trực tiếp khi đăng nhập tài khoản quản trị (`admin
 
 ---
 
-## 6. Tổng kết & Câu hỏi Phản biện Trọng tâm
+## 6. Kiến trúc CI/CD & Kiểm thử E2E Tự động (GitHub Actions + GHCR)
+
+Ngoài việc đo tải thực nghiệm cục bộ, cả hai kho mã nguồn (`Backend_TourDuLich` và `Frontend_TourDuLich`) đều được trang bị đầy đủ **Continuous Integration (CI)**, **Live E2E Smoke Gate** và **Continuous Delivery (CD)** trên GitHub Actions:
+
+| Repo | Workflow | Kích hoạt | Nhiệm vụ & Cổng kiểm soát (Gates) |
+| :--- | :--- | :--- | :--- |
+| **Backend** | [`.github/workflows/backend-ci.yml`](../../.github/workflows/backend-ci.yml) | Mọi `push` & `pull_request` | 4 job: `test` (`mvn -B test` 5 modules + package JAR), `compose` (`docker compose config -q`), `database` (khởi tạo sạch 3 schema trên MySQL 8.4 + kiểm chứng cô lập quyền `sgu_order_user` không đọc được `sgu_auth`), và `gate` tổng hợp. |
+| **Backend** | [`.github/workflows/backend-cd.yml`](../../.github/workflows/backend-cd.yml) | Merge `main`, tag `v*`, hoặc `workflow_dispatch` | **Stage 1 (`ci-verify`):** Test 5 module & validate `docker-compose.yml` + `docker-compose.ghcr.yml`.<br>**Stage 2 (`e2e-smoke`):** Dựng stack live trên GitHub Runner (`MySQL 8.4` + `Redis` + `RabbitMQ` + 5 services), kiểm tra tự động Auth (`HttpOnly` Cookie + Refresh), Catalog, AI Policy, Order ↔ Catalog seat hold + idempotent `clientKey`, RBAC `401/403` & HDV API qua `api_gateway:8888`.<br>**Stage 3 (`publish-images`):** Build & Push 5 OCI images (`sgu-tour-api-gateway`, `auth-service`, `catalog-service`, `order-service`, `ai-service`) lên `ghcr.io` với immutable tag `:sha-<7chars>`, `:latest`, SemVer `:v*` & GitHub Buildx cache.<br>**Stage 4 (`deploy-staging`):** Hook SSH rolling update lên VPS khi bật `vars.DEPLOY_ENABLED=true`, kèm post-deploy healthcheck. |
+| **Frontend** | [`.github/workflows/frontend-ci.yml`](../../.github/workflows/frontend-ci.yml) | Mọi `push` & `pull_request` | `npm ci` → `npm run lint` (ESLint) → `npm run build` (`tsc -b && vite build`) → `npm test` (16 suites). |
+| **Frontend** | [`.github/workflows/frontend-cd.yml`](../../.github/workflows/frontend-cd.yml) | Merge `main`, tag `v*`, hoặc `workflow_dispatch` | **Stage 1 (`verify`):** Lint + Build + 16 unit test suites.<br>**Stage 2 (`publish-image`):** Build Nginx image & chạy **Container Smoke Test** trên mạng bridge thật (xác thực `GET /` trả `<div id="root">`, SPA fallback `/tours` trả `200`, đủ Security Headers `X-Frame-Options: DENY`, `nosniff`, `CSP`) rồi đẩy lên `ghcr.io/<owner>/sgu-tour-frontend`.<br>**Stage 3 (`deploy-staging`):** SSH rolling update container `frontend` qua `docker-compose.ghcr.yml` khi bật `DEPLOY_ENABLED=true`. |
+
+- **Triển khai từ image đã đóng gói ([`docker-compose.ghcr.yml`](../../docker-compose.ghcr.yml)):** Nhờ chiến lược gắn tag bất biến `:sha-<7chars>` trên GHCR, mọi môi trường staging/production có thể kéo chính xác bản build đã qua kiểm thử (`docker compose -f docker-compose.yml -f docker-compose.ghcr.yml pull && up -d`) và **rollback tức thì** về commit trước đó bằng cách đổi biến `IMAGE_TAG` mà không cần biên dịch lại Maven hay Vite.
+
+---
+
+## 7. Tổng kết & Câu hỏi Phản biện Trọng tâm
 
 | Hạng mục kiểm chứng | Kết quả đạt được | Mức độ sẵn sàng bảo vệ |
 | :--- | :--- | :---: |

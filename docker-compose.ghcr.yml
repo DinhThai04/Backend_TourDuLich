@@ -1,0 +1,29 @@
+# ==============================================================================
+# Docker Compose override để chạy trực tiếp các image đã được CD build & push
+# lên GitHub Container Registry (ghcr.io) mà không cần build Maven/Vite tại máy.
+#
+# Cách dùng (từ thư mục Backend_TourDuLich):
+#   GHCR_OWNER=dinhthai04 IMAGE_TAG=latest \
+#     docker compose -f docker-compose.yml -f docker-compose.ghcr.yml pull
+#   GHCR_OWNER=dinhthai04 IMAGE_TAG=latest \
+#     docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d
+# ==============================================================================
+
+services:
+  auth-service:
+    image: ghcr.io/${GHCR_OWNER:-dinhthai04}/sgu-tour-auth-service:${IMAGE_TAG:-latest}
+
+  catalog-service:
+    image: ghcr.io/${GHCR_OWNER:-dinhthai04}/sgu-tour-catalog-service:${IMAGE_TAG:-latest}
+
+  order-service:
+    image: ghcr.io/${GHCR_OWNER:-dinhthai04}/sgu-tour-order-service:${IMAGE_TAG:-latest}
+
+  ai-service:
+    image: ghcr.io/${GHCR_OWNER:-dinhthai04}/sgu-tour-ai-service:${IMAGE_TAG:-latest}
+
+  api_gateway:
+    image: ghcr.io/${GHCR_OWNER:-dinhthai04}/sgu-tour-api-gateway:${IMAGE_TAG:-latest}
+
+  frontend:
+    image: ghcr.io/${GHCR_OWNER:-dinhthai04}/sgu-tour-frontend:${IMAGE_TAG:-latest}
